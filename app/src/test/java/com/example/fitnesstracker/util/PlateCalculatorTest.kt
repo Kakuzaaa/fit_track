@@ -59,4 +59,37 @@ class PlateCalculatorTest {
         assertEquals(35f, res.totalAchievedWeightKg, 0.01f)
         assertTrue(res.isExact)
     }
+
+    @Test
+    fun `infinite target is clamped and does not produce huge plate counts`() {
+        val res = PlateCalculator.calculate(targetWeightKg = Float.POSITIVE_INFINITY, barWeightKg = 20f)
+        assertEquals(PlateCalculator.MAX_TARGET_WEIGHT_KG, res.targetWeightKg, 0.01f)
+        assertTrue(res.totalAchievedWeightKg <= PlateCalculator.MAX_TARGET_WEIGHT_KG + 0.01f)
+        assertTrue(res.platesPerSide.all { it.count in 0..40 })
+        assertTrue(res.isExact)
+    }
+
+    @Test
+    fun `huge finite target is clamped`() {
+        val res = PlateCalculator.calculate(targetWeightKg = 1e9f, barWeightKg = 20f)
+        assertEquals(PlateCalculator.MAX_TARGET_WEIGHT_KG, res.targetWeightKg, 0.01f)
+        assertTrue(res.platesPerSide.sumOf { (it.weightKg * it.count).toDouble() } <= 250.0)
+    }
+
+    @Test
+    fun `NaN target and bar are sanitized`() {
+        val res = PlateCalculator.calculate(targetWeightKg = Float.NaN, barWeightKg = Float.NaN)
+        assertEquals(0f, res.targetWeightKg, 0.01f)
+        assertEquals(20f, res.barWeightKg, 0.01f)
+        assertTrue(res.platesPerSide.isEmpty())
+        assertTrue(res.totalAchievedWeightKg.isFinite())
+    }
+
+    @Test
+    fun `inexact target reports achieved weight and isExact false`() {
+        // 21.25 кг: на сторону нужно 0.625 кг, собирается только 0.5 кг -> итого 21.0 кг.
+        val res = PlateCalculator.calculate(targetWeightKg = 21.25f, barWeightKg = 20f)
+        assertEquals(21.0f, res.totalAchievedWeightKg, 0.01f)
+        assertTrue(!res.isExact)
+    }
 }

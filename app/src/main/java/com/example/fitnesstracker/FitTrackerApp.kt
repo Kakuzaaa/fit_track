@@ -27,9 +27,13 @@ class FitTrackerApp : Application() {
  */
 class AppContainer(context: Context) {
 
-    private val database: AppDatabase = AppDatabase.get(context)
+    private val appContext: Context = context.applicationContext
+    private val database: AppDatabase = AppDatabase.get(appContext)
 
-    val exerciseRepository: ExerciseRepository = ExerciseRepositoryImpl(database.exerciseDao())
+    val exerciseRepository: ExerciseRepository = ExerciseRepositoryImpl(
+        dao = database.exerciseDao(),
+        templateDao = database.workoutTemplateDao()
+    )
 
     val workoutRepository: WorkoutRepository = WorkoutRepositoryImpl(
         dao = database.workoutLogDao(),
@@ -39,7 +43,7 @@ class AppContainer(context: Context) {
 
     val weightRepository: WeightRepository = WeightRepositoryImpl(database.weightLogDao())
 
-    val settingsRepository: SettingsRepository = SettingsRepositoryImpl(context)
+    val settingsRepository: SettingsRepository = SettingsRepositoryImpl(appContext)
 
-    val appUpdateManager: AppUpdateManager = AppUpdateManager(context.applicationContext)
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(appContext)
 }

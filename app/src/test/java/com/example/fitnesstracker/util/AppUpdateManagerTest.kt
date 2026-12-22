@@ -32,4 +32,20 @@ class AppUpdateManagerTest {
         assertFalse(AppUpdateManager.isNewerVersion("1.4.0", "1.4.1"))
         assertFalse(AppUpdateManager.isNewerVersion("1.3.9", "1.4.1"))
     }
+
+    @Test
+    fun isNewerVersion_handlesPrereleaseAndVFixtureTags() {
+        assertTrue(AppUpdateManager.isNewerVersion("1.6.5-beta", "1.6.4"))
+        assertTrue(AppUpdateManager.isNewerVersion("v1.7.0-rc1", "1.6.4"))
+        // Пре-релиз той же версии не считается обновлением поверх релиза.
+        assertFalse(AppUpdateManager.isNewerVersion("1.6.4-beta", "1.6.4"))
+        assertFalse(AppUpdateManager.isNewerVersion("v1.6.5", "1.6.5"))
+    }
+
+    @Test
+    fun isNewerVersion_handlesGarbageWithoutCrash() {
+        assertFalse(AppUpdateManager.isNewerVersion("latest", "1.6.4"))
+        assertTrue(AppUpdateManager.isNewerVersion("2.0.0", "unknown"))
+        assertFalse(AppUpdateManager.isNewerVersion("", ""))
+    }
 }

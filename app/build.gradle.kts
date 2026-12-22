@@ -15,8 +15,8 @@ android {
         applicationId = "com.example.fitnesstracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.6.4"
+        versionCode = 19
+        versionName = "1.6.5"
     }
 
     buildTypes {
@@ -36,7 +36,12 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 kotlin {

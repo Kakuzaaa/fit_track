@@ -2,7 +2,6 @@ package com.example.fitnesstracker.data.prepopulate
 
 import com.example.fitnesstracker.data.local.entity.ExerciseEntity
 import com.example.fitnesstracker.domain.model.ExerciseCategory
-import com.example.fitnesstracker.domain.model.ExercisePackage
 import com.example.fitnesstracker.domain.model.TrackingType
 
 /**
@@ -206,38 +205,4 @@ object DefaultExercises {
     )
 
     val idToCategory: Map<Long, ExerciseCategory> = all.associate { it.id to it.category }
-
-    /** Пакеты упражнений, доступные для импорта в справочник. */
-    val packages: List<ExercisePackage> = listOf(
-        ExercisePackage(
-            id = "workout",
-            title = "Воркаут и турники",
-            description = "Подтягивания всех уровней, отжимания с хлопком, стойка, берпи, пистолетик",
-            exerciseIds = (27L..41L).toList()
-        ),
-        ExercisePackage(
-            id = "back",
-            title = "Здоровая спина и мобильность",
-            description = "Мягкая разминка и укрепление спины и кора: кошка-собака, мостик, лодочка, боковая планка",
-            exerciseIds = (42L..51L).toList()
-        ),
-        ExercisePackage(
-            id = "barbell",
-            title = "Базовый зал — штанга",
-            description = "Главные движения со штангой. В поле веса указывай общий вес штанги",
-            exerciseIds = (52L..63L).toList()
-        ),
-        ExercisePackage(
-            id = "advanced_gym",
-            title = "Зал, рельеф и наклонный пресс",
-            description = "Подъём корпуса на наклонной скамье, жимы под углом, бицепс, трицепс и дельты",
-            exerciseIds = (64L..85L).toList()
-        )
-    )
-
-    /** Упражнения конкретного пакета. */
-    fun exercisesForPackage(packageId: String): List<ExerciseEntity> =
-        packages.firstOrNull { it.id == packageId }
-            ?.let { pack -> all.filter { it.id in pack.exerciseIds } }
-            ?: emptyList()
 }

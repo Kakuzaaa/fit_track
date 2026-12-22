@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 
 enum class MuscleGroup(val label: String, val isFront: Boolean) {
     CHEST("Грудь", true),
@@ -60,10 +61,13 @@ enum class MuscleGroup(val label: String, val isFront: Boolean) {
 fun parseMuscleGroups(names: List<String>): Set<MuscleGroup> {
     val result = mutableSetOf<MuscleGroup>()
     for (name in names) {
-        val lower = name.lowercase()
+        val lower = name.lowercase(Locale.ROOT)
         when {
+            // Задняя поверхность бедра / бицепс бедра — только бицепс бедра, без квадрицепса.
+            lower.contains("бицепс бедра") || lower.contains("подколенн") -> result += MuscleGroup.HAMSTRINGS
+            lower.contains("задн") && (lower.contains("бедр") || lower.contains("поверхност")) ->
+                result += MuscleGroup.HAMSTRINGS
             lower.contains("груд") -> result += MuscleGroup.CHEST
-            lower.contains("бицепс бедра") -> result += MuscleGroup.HAMSTRINGS
             lower.contains("бицепс") || lower.contains("брахи") -> result += MuscleGroup.BICEPS
             lower.contains("трицепс") -> result += MuscleGroup.TRICEPS
             lower.contains("передн") && lower.contains("дельт") -> result += MuscleGroup.FRONT_DELTOID
@@ -73,10 +77,17 @@ fun parseMuscleGroups(names: List<String>): Set<MuscleGroup> {
                 result += MuscleGroup.REAR_DELTOID
             }
             lower.contains("трапец") || lower.contains("шраг") -> result += MuscleGroup.TRAPS
-            lower.contains("широчайш") || (lower.contains("спин") && !lower.contains("поясниц")) -> result += MuscleGroup.LATS
-            lower.contains("поясниц") || lower.contains("разгибател") -> result += MuscleGroup.LOWER_BACK
+            // Поясница/разгибатели проверяем раньше «спины», иначе «Разгибатели спины»
+            // ошибочно попадают в широчайшие.
+            lower.contains("поясниц") || lower.contains("разгибател") || lower.contains("позвоночник") ->
+                result += MuscleGroup.LOWER_BACK
+            lower.contains("широчайш") || lower.contains("спин") -> result += MuscleGroup.LATS
             lower.contains("ягодиц") || lower.contains("мостик") -> result += MuscleGroup.GLUTES
-            lower.contains("квадрицепс") || lower.contains("передняя поверхност") -> result += MuscleGroup.QUADS
+            lower.contains("квадрицепс") || (lower.contains("передн") && lower.contains("бедр")) ||
+                lower.contains("передняя поверхност") -> result += MuscleGroup.QUADS
+            // Приводящие и сгибатели бедра не представлены отдельными группами —
+            // не подсвечиваем их как квадрицепс/бицепс бедра.
+            lower.contains("приводящ") || lower.contains("сгибател") -> Unit
             lower.contains("бедер") || lower.contains("бедр") || lower.contains("ног") -> {
                 result += MuscleGroup.QUADS
                 result += MuscleGroup.HAMSTRINGS

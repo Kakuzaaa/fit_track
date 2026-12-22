@@ -26,12 +26,13 @@ interface WorkoutRepository {
 
     fun observeAllLogs(): Flow<List<WorkoutLog>>
 
-    fun searchLogs(query: String): Flow<List<WorkoutLog>>
-
-    /** Последний использованный вес гантели для упражнения (для быстрого повтора). */
+    /** Последний использованный вес отягощения для упражнения (для быстрого повтора). */
     suspend fun getLastUsedWeight(exerciseId: Long): Float?
 
     suspend fun insert(log: WorkoutLog): Long
+
+    /** Пакетная вставка в одной транзакции (импорт истории). */
+    suspend fun insertAll(logs: List<WorkoutLog>): List<Long>
 
     suspend fun update(log: WorkoutLog)
 
@@ -41,8 +42,6 @@ interface WorkoutRepository {
 
     // ── Шаблоны тренировок ──────────────────────────────────────
     fun observeTemplates(): Flow<List<WorkoutTemplate>>
-
-    suspend fun getTemplate(id: Long): WorkoutTemplate?
 
     suspend fun saveTemplate(template: WorkoutTemplate): Long
 

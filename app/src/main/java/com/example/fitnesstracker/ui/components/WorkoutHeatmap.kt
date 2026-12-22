@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -24,24 +26,43 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.fitnesstracker.domain.model.DayStats
+import com.example.fitnesstracker.util.Formatters
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
 
 private const val WEEKS_COUNT = 16
-private val CELL_SIZE = 14.dp
+private val CELL_SIZE = 22.dp
 private val CELL_GAP = 3.dp
-private val CELL_SHAPE = RoundedCornerShape(3.dp)
+private val CELL_SHAPE = RoundedCornerShape(4.dp)
 
-private val COLOR_LEVEL_0 = Color(0x22FFFFFF)
-private val COLOR_LEVEL_1 = Color(0xFF1B4D20) // 1-2 подхода
-private val COLOR_LEVEL_2 = Color(0xFF2E7D32) // 3-5 подходов
-private val COLOR_LEVEL_3 = Color(0xFF43A047) // 6-9 подходов
-private val COLOR_LEVEL_4 = Color(0xFF76FF03) // 10+ подходов (неоновый лайм)
+/** Палитра интенсивности: отдельная для тёмной и светлой темы. */
+private fun levelColors(darkTheme: Boolean): List<Color> = if (darkTheme) {
+    listOf(
+        Color(0x22FFFFFF), // 0 подходов
+        Color(0xFF1B4D20), // 1-2 подхода
+        Color(0xFF2E7D32), // 3-5 подходов
+        Color(0xFF43A047), // 6-9 подходов
+        Color(0xFF76FF03)  // 10+ подходов
+    )
+} else {
+    listOf(
+        Color(0x14000000), // 0 подходов
+        Color(0xFFC8E6C9), // 1-2 подхода
+        Color(0xFF81C784), // 3-5 подходов
+        Color(0xFF4CAF50), // 6-9 подходов
+        Color(0xFF1B5E20)  // 10+ подходов
+    )
+}
 
 /**
  * Карта активности тренировок в стиле GitHub (Workout Contribution Heatmap).
@@ -58,12 +79,18 @@ fun WorkoutHeatmap(
     val currentMonday = today.minusDays((today.dayOfWeek.value - 1).toLong())
     val startMonday = currentMonday.minusWeeks((WEEKS_COUNT - 1).toLong())
 
+    val darkTheme = isSystemInDarkTheme()
+    val colors = androidx.compose.runtime.remember(darkTheme) { levelColors(darkTheme) }
+
     val scrollState = rememberScrollState()
-    LaunchedEffect(Unit) {
-        scrollState.scrollTo(scrollState.maxValue)
+    // maxValue становится известен только после первой раскладки, поэтому ключ — maxValue.
+    LaunchedEffect(scrollState.maxValue) {
+        if (scrollState.maxValue > 0) {
+            scrollState.scrollTo(scrollState.maxValue)
+        }
     }
 
-    val totalActiveDays = androidx.compose.runtime.remember(statsByDay) {
+    val totalActiveDays = androidx.compose.runtime.remember(statsByDay, startMonday, today) {
         (0L until WEEKS_COUNT * 7).count { dayOffset ->
             val d = startMonday.plusDays(dayOffset)
             !d.isAfter(today) && (statsByDay[d.toEpochDay()]?.entries ?: 0) > 0
@@ -126,16 +153,20 @@ fun WorkoutHeatmap(
                         Box(
                             modifier = Modifier
                                 .width(CELL_SIZE)
-                                .height(16.dp),
+                                .height(18.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (monthLabel.isNotEmpty()) {
                                 Text(
                                     text = monthLabel,
-                                    fontSize = 9.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Visible,
+                                    // Подпись месяца шире одной ячейки — не обрезаем её по ширине колонки.
+                                    modifier = Modifier.wrapContentWidth(unbounded = true)
                                 )
                             }
                         }
@@ -153,11 +184,11 @@ fun WorkoutHeatmap(
 
                             val cellColor = when {
                                 isFuture -> Color.Transparent
-                                entries == 0 -> COLOR_LEVEL_0
-                                entries in 1..2 -> COLOR_LEVEL_1
-                                entries in 3..5 -> COLOR_LEVEL_2
-                                entries in 6..9 -> COLOR_LEVEL_3
-                                else -> COLOR_LEVEL_4
+                                entries == 0 -> colors[0]
+                                entries in 1..2 -> colors[1]
+                                entries in 3..5 -> colors[2]
+                                entries in 6..9 -> colors[3]
+                                else -> colors[4]
                             }
 
                             val borderModifier = when {
@@ -166,13 +197,28 @@ fun WorkoutHeatmap(
                                 else -> Modifier
                             }
 
+                            val dateLabel = "${dayDate.dayOfMonth}." +
+                                dayDate.monthValue.toString().padStart(2, '0')
+                            val entriesLabel = "$entries " +
+                                Formatters.plural(entries, "подход", "подхода", "подходов")
+                            val accessibleModifier = if (isFuture) {
+                                Modifier
+                            } else {
+                                Modifier
+                                    .clickable(onClickLabel = "Выбрать день") { onSelectDay(epochDay) }
+                                    .semantics {
+                                        contentDescription = "$dateLabel: $entriesLabel"
+                                        role = Role.Button
+                                    }
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .size(CELL_SIZE)
                                     .clip(CELL_SHAPE)
                                     .background(cellColor)
                                     .then(borderModifier)
-                                    .clickable(enabled = !isFuture) { onSelectDay(epochDay) }
+                                    .then(accessibleModifier)
                             )
                         }
                     }
@@ -203,10 +249,10 @@ fun WorkoutHeatmap(
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                listOf(COLOR_LEVEL_0, COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4).forEach { color ->
+                colors.forEach { color ->
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(12.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(color)
                     )

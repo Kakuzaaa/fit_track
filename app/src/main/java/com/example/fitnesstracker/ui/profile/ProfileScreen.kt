@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,18 +18,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -71,15 +72,22 @@ import com.example.fitnesstracker.domain.model.ThemeMode
 import com.example.fitnesstracker.domain.model.WeightLog
 import com.example.fitnesstracker.ui.LocalAppContainer
 import com.example.fitnesstracker.ui.components.WeightChart
-import com.example.fitnesstracker.ui.components.shareText
+import com.example.fitnesstracker.ui.components.shareTextFile
 import com.example.fitnesstracker.util.Formatters
 import com.example.fitnesstracker.util.ReleaseInfo
 import com.example.fitnesstracker.util.UpdateUiState
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val MAX_IMPORT_FILE_BYTES = 8 * 1024 * 1024
 
 /**
  * Экран «Профиль»: вес тела, выбор темы, экспорт и очистка данных.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(snackbarHostState: SnackbarHostState) {
     val container = LocalAppContainer.current
@@ -98,7 +106,6 @@ fun ProfileScreen(snackbarHostState: SnackbarHostState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showClearDialog by remember { mutableStateOf(false) }
-    var showAddWeightDialog by remember { mutableStateOf(false) }
     var showWeightHistory by remember { mutableStateOf(false) }
 
     fun showSnackbar(message: String) {
@@ -109,15 +116,18 @@ fun ProfileScreen(snackbarHostState: SnackbarHostState) {
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch {
-                val text = runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                }.getOrNull()
+                val text = readTextLimited(context, uri, MAX_IMPORT_FILE_BYTES)
                 if (text.isNullOrBlank()) {
-                    showSnackbar("Не удалось прочитать файл")
+                    showSnackbar("Не удалось прочитать файл (максимум 8 МБ)")
                 } else {
-                    runCatching { viewModel.importFromJson(text) }
-                        .onSuccess { count -> showSnackbar("Импортировано записей: $count") }
-                        .onFailure { showSnackbar("Ошибка импорта: файл не распознан") }
+                    try {
+                        val summary = viewModel.importFromJson(text)
+                        showSnackbar(formatImportSummary(summary))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        showSnackbar("Ошибка импорта: файл не распознан")
+                    }
                 }
             }
         }
@@ -209,7 +219,7 @@ fun ProfileScreen(snackbarHostState: SnackbarHostState) {
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Button(
-                        onClick = { if (viewModel.saveWeight()) showSnackbar("Вес сохранён и записан в дневник") },
+                        onClick = { if (viewModel.saveWeight()) showSnackbar("Вес сохранён") },
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(text = "Сохранить")
@@ -360,7 +370,10 @@ fun ProfileScreen(snackbarHostState: SnackbarHostState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     listOf(0 to "Выкл", 60 to "60 сек", 90 to "90 сек", 120 to "120 сек").forEach { (seconds, label) ->
                         FilterChip(
                             selected = state.restTimerSeconds == seconds,
@@ -387,7 +400,11 @@ fun ProfileScreen(snackbarHostState: SnackbarHostState) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // FlowRow: на узких экранах и при крупном шрифте чипы переносятся, а не обрезаются.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     ThemeMode.entries.forEach { mode ->
                         FilterChip(
                             selected = state.themeMode == mode,
@@ -419,30 +436,48 @@ fun ProfileScreen(snackbarHostState: SnackbarHostState) {
                 OutlinedButton(
                     onClick = {
                         scope.launch {
-                            runCatching { viewModel.exportData(ExportFormat.JSON) }
-                                .onSuccess { content ->
-                                    shareText(context, ExportFormat.JSON.fileName, content)
-                                }
-                                .onFailure { showSnackbar("Не удалось подготовить JSON") }
+                            try {
+                                val content = viewModel.exportData(ExportFormat.JSON)
+                                val ok = shareTextFile(
+                                    context = context,
+                                    subject = ExportFormat.JSON.fileName,
+                                    fileName = ExportFormat.JSON.fileName,
+                                    mimeType = ExportFormat.JSON.mimeType,
+                                    text = content
+                                )
+                                if (!ok) showSnackbar("Не удалось открыть меню «Поделиться»")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                showSnackbar("Не удалось подготовить JSON")
+                            }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.exporting
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(text = "Экспорт истории (JSON)")
                 }
                 OutlinedButton(
                     onClick = {
                         scope.launch {
-                            runCatching { viewModel.exportData(ExportFormat.CSV) }
-                                .onSuccess { content ->
-                                    shareText(context, ExportFormat.CSV.fileName, content)
-                                }
-                                .onFailure { showSnackbar("Не удалось подготовить CSV") }
+                            try {
+                                val content = viewModel.exportData(ExportFormat.CSV)
+                                val ok = shareTextFile(
+                                    context = context,
+                                    subject = ExportFormat.CSV.fileName,
+                                    fileName = ExportFormat.CSV.fileName,
+                                    mimeType = ExportFormat.CSV.mimeType,
+                                    text = content
+                                )
+                                if (!ok) showSnackbar("Не удалось открыть меню «Поделиться»")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                showSnackbar("Не удалось подготовить CSV")
+                            }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.exporting
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(text = "Экспорт истории (CSV)")
                 }
@@ -476,6 +511,7 @@ fun ProfileScreen(snackbarHostState: SnackbarHostState) {
             currentVersion = viewModel.getCurrentVersionName(),
             onCheck = { viewModel.checkForUpdates() },
             onDownload = { release -> viewModel.downloadUpdate(release) },
+            onCancelDownload = { viewModel.cancelDownload() },
             onInstall = { apkFile ->
                 val launched = viewModel.installUpdate(apkFile)
                 if (!launched) {
@@ -533,85 +569,6 @@ fun ProfileScreen(snackbarHostState: SnackbarHostState) {
         )
     }
 
-    if (showAddWeightDialog) {
-        var inputWeight by remember { mutableStateOf(state.weightText.ifEmpty { "75.0" }) }
-        var isErr by remember { mutableStateOf(false) }
-
-        AlertDialog(
-            onDismissRequest = { showAddWeightDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = "⚖️", fontSize = 24.sp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "Внести вес тела", fontWeight = FontWeight.Bold)
-                }
-            },
-            text = {
-                Column {
-                    Text(
-                        text = "Запись на сегодня (${Formatters.dayTitle(java.time.LocalDate.now().toEpochDay())})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = inputWeight,
-                        onValueChange = {
-                            inputWeight = it
-                            isErr = false
-                        },
-                        suffix = { Text("кг") },
-                        isError = isErr,
-                        supportingText = { if (isErr) Text("Введите число от 30 до 250") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        listOf(-1.0, -0.5, 0.5, 1.0).forEach { step ->
-                            val label = if (step > 0) "+$step" else "$step"
-                            FilledTonalButton(
-                                onClick = {
-                                    val current = inputWeight.replace(',', '.').toDoubleOrNull() ?: 75.0
-                                    inputWeight = Formatters.number((current + step).toFloat())
-                                },
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(text = label, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val parsed = inputWeight.replace(',', '.').toDoubleOrNull()
-                        if (parsed == null || parsed < 30.0 || parsed > 250.0) {
-                            isErr = true
-                        } else {
-                            viewModel.addWeightEntry(parsed)
-                            showSnackbar("Вес сохранён: ${Formatters.number(parsed.toFloat())} кг")
-                            showAddWeightDialog = false
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Записать")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddWeightDialog = false }) {
-                    Text("Отмена")
-                }
-            }
-        )
-    }
 }
 
 // ─────────────────────────── Карточка обновления приложения ───────────────────────────
@@ -622,6 +579,7 @@ private fun AppUpdateCard(
     currentVersion: String,
     onCheck: () -> Unit,
     onDownload: (ReleaseInfo) -> Unit,
+    onCancelDownload: () -> Unit,
     onInstall: (java.io.File) -> Unit
 ) {
     val context = LocalContext.current
@@ -798,6 +756,13 @@ private fun AppUpdateCard(
                                 .height(8.dp)
                                 .clip(RoundedCornerShape(4.dp))
                         )
+                        TextButton(
+                            onClick = onCancelDownload,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("Отменить загрузку")
+                        }
                     }
                 }
                 is UpdateUiState.ReadyToInstall -> {
@@ -892,4 +857,45 @@ private fun AppUpdateCard(
             }
         }
     }
+}
+
+/** Чтение файла импорта с ограничением размера (защита от OOM на больших/бинарных файлах). */
+private suspend fun readTextLimited(context: android.content.Context, uri: Uri, maxBytes: Int): String? =
+    withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    total += read
+                    if (total > maxBytes) return@use null
+                    out.write(buffer, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+private fun formatImportSummary(summary: ImportSummary): String {
+    if (summary.total == 0) {
+        return if (summary.skipped > 0) {
+            "Новых данных нет (пропущено: ${summary.skipped})"
+        } else {
+            "Импортировано записей: 0"
+        }
+    }
+    val parts = buildList {
+        if (summary.importedLogs > 0) add("тренировок: ${summary.importedLogs}")
+        if (summary.importedWeights > 0) add("взвешиваний: ${summary.importedWeights}")
+        if (summary.importedTemplates > 0) add("шаблонов: ${summary.importedTemplates}")
+    }
+    val suffix = if (summary.skipped > 0) ", пропущено: ${summary.skipped}" else ""
+    return "Импортировано — ${parts.joinToString(", ")}$suffix"
 }

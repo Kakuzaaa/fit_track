@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,12 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.DirectionsRun
-import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.SportsGymnastics
-import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Card
@@ -48,9 +45,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.example.fitnesstracker.domain.model.ExerciseCategory
 import com.example.fitnesstracker.domain.model.WorkoutLog
 import com.example.fitnesstracker.util.Formatters
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Иконка по категории справочника. */
 fun categoryIcon(category: ExerciseCategory): ImageVector = when (category) {
@@ -73,51 +74,21 @@ fun vibrateOnce(context: Context) {
     vibrator?.vibrate(VibrationEffect.createOneShot(600, VibrationEffect.DEFAULT_AMPLITUDE))
 }
 
-/** Иконка для строки записи (по данным, без обращения к справочнику). */
-fun logIcon(log: WorkoutLog): ImageVector = when {
-    log.speedKmh != null ->
-        if (log.exerciseNameSnapshot.contains("Бег", ignoreCase = true)) {
-            Icons.Filled.DirectionsRun
-        } else {
-            Icons.Filled.DirectionsWalk
-        }
-    log.durationMinutes != null && log.reps == null -> Icons.Filled.Timer
-    else -> Icons.Filled.FitnessCenter
-}
-
 /** Короткое описание параметров подхода: «10 × 8 кг», «5 км · 10 км/ч» и т.п. */
 fun workoutDetails(log: WorkoutLog): String = when {
     log.speedKmh != null -> {
         val parts = mutableListOf<String>()
         log.durationMinutes?.let { parts += Formatters.minutes(it) }
         log.distanceKm?.let { parts += "${Formatters.number(it)} км" }
-        parts += "${Formatters.number(log.speedKmh!!)} км/ч"
+        parts += "${Formatters.number(log.speedKmh)} км/ч"
         parts.joinToString(" · ")
     }
     log.reps != null && log.weightKg != null ->
-        "${log.reps} × ${Formatters.number(log.weightKg!!)} кг"
+        "${log.reps} × ${Formatters.number(log.weightKg)} кг"
     log.reps != null ->
         "${log.reps} ${Formatters.plural(log.reps, "повторение", "повторения", "повторений")}"
     log.durationMinutes != null -> Formatters.minutes(log.durationMinutes)
     else -> ""
-}
-
-@Composable
-private fun LogIconBadge(icon: ImageVector, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp)
-        )
-    }
 }
 
 /**
@@ -250,7 +221,7 @@ private fun CompactIconButton(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .clickable(
                 interactionSource = interaction,
@@ -310,15 +281,38 @@ fun EmptyState(
 }
 
 /**
- * Отправка текста (экспорт JSON/CSV) в системный шэринг — полностью офлайн.
+ * Экспорт текста (JSON/CSV) через файл в cache/exports и FileProvider.
+ * Не передаёт содержимое через Binder (EXTRA_TEXT), поэтому большие истории
+ * не приводят к TransactionTooLargeException.
+ *
+ * @return true, если файл записан и открыт системный шэринг.
  */
-fun shareText(context: Context, subject: String, text: String) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, subject)
-        putExtra(Intent.EXTRA_TEXT, text)
+suspend fun shareTextFile(
+    context: Context,
+    subject: String,
+    fileName: String,
+    mimeType: String,
+    text: String
+): Boolean {
+    return try {
+        val uri = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, fileName)
+            file.writeText(text, Charsets.UTF_8)
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Экспорт данных").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+        true
+    } catch (_: Exception) {
+        false
     }
-    val chooser = Intent.createChooser(intent, "Экспорт данных")
-    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    context.startActivity(chooser)
 }

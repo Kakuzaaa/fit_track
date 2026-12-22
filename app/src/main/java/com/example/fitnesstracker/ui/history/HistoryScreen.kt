@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -50,6 +51,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,6 +67,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.fitnesstracker.domain.model.DayStats
@@ -114,11 +119,25 @@ fun HistoryScreen(snackbarHostState: SnackbarHostState) {
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
-    var showQuickLog by remember { mutableStateOf(false) }
+    var showQuickLog by rememberSaveable { mutableStateOf(false) }
+
+    // После полуночи обновляем «сегодня» при возврате на экран (лента дат и недельный график).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshToday()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         quickLogViewModel.saved.collect { event ->
             showQuickLog = false
+            // Новый подход мог обновить нормативы уровня атлета.
+            viewModel.reloadBestStats()
             val verb = if (event.isEdit) "Обновлено" else "Записано"
             val prPrefix = if (event.isPersonalRecord) "🏆 Новый рекорд! " + (event.prDescription?.let { "($it) · " } ?: "") else ""
             snackbarHostState.currentSnackbarData?.dismiss()
@@ -255,8 +274,8 @@ fun HistoryScreen(snackbarHostState: SnackbarHostState) {
                             )
                         }
                     } else {
-                        items(summaries, key = { it.name }) { summary ->
-                            val bestLevel = bestStats[summary.entries.first().exerciseId]?.let {
+                        items(summaries, key = { "${it.exerciseId}:${it.name}" }) { summary ->
+                            val bestLevel = bestStats[summary.exerciseId]?.let {
                                 AthleteStandards.levelForStats(it.exerciseId, it.bestReps, it.bestSeconds)
                             }
                             ExpandableExerciseCard(
@@ -294,6 +313,7 @@ fun HistoryScreen(snackbarHostState: SnackbarHostState) {
                                     quickLogViewModel.openForExerciseAndDate(exerciseId, selectedDay)
                                     showQuickLog = true
                                 }
+                                // exerciseId берётся из summary.exerciseId (не из первой записи)
                             )
                         }
                     }
@@ -334,9 +354,13 @@ private const val DATE_STRIP_LENGTH = 60
 
 @Composable
 private fun DateStrip(statsByDay: Map<Long, DayStats>, selectedDay: Long, onSelect: (Long) -> Unit) {
-    // Без remember: пересчитывается при каждом входе на экран (не замерзает после полуночи).
+    // Обычно лента заканчивается сегодня. Если выбран день старше 60 дней (через матрицу
+    // или поиск), лента сдвигается к нему, чтобы выбранный день был виден и подсвечен.
     val today = LocalDate.now()
-    val days = (0L until DATE_STRIP_LENGTH).map { today.minusDays(it) }
+    val todayEpochDay = today.toEpochDay()
+    val oldestInDefaultStrip = todayEpochDay - (DATE_STRIP_LENGTH - 1)
+    val anchorEpochDay = if (selectedDay < oldestInDefaultStrip) selectedDay else todayEpochDay
+    val days = (0L until DATE_STRIP_LENGTH).map { LocalDate.ofEpochDay(anchorEpochDay - it) }
 
     LazyRow(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -353,7 +377,9 @@ private fun DateStrip(statsByDay: Map<Long, DayStats>, selectedDay: Long, onSele
                 } else {
                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                 },
-                modifier = Modifier.clickable { onSelect(epochDay) }
+                modifier = Modifier
+                    .widthIn(min = 48.dp)
+                    .clickable { onSelect(epochDay) }
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -727,7 +753,7 @@ private fun ExpandableExerciseCard(
                     }
 
                     OutlinedButton(
-                        onClick = { onAddSet(summary.entries.first().exerciseId) },
+                        onClick = { onAddSet(summary.exerciseId) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 4.dp),
@@ -748,9 +774,18 @@ private fun ExpandableExerciseCard(
 }
 
 private fun aggregateText(summary: DayExerciseSummary): String = when (summary.trackingType) {
-    TrackingType.REPS, TrackingType.REPS_WEIGHT ->
+    TrackingType.REPS ->
         "${summary.totalReps} раз · ${summary.sets} " +
             Formatters.plural(summary.sets, "подход", "подхода", "подходов")
+    TrackingType.REPS_WEIGHT -> {
+        val base = "${summary.totalReps} раз · ${summary.sets} " +
+            Formatters.plural(summary.sets, "подход", "подхода", "подходов")
+        if (summary.totalWeightKg > 0f) {
+            "$base · ${Formatters.number(summary.totalWeightKg)} кг"
+        } else {
+            base
+        }
+    }
     TrackingType.CARDIO_SPEED -> {
         val parts = mutableListOf<String>()
         summary.totalDistance.takeIf { it > 0f }?.let { parts += "${Formatters.number(it)} км" }

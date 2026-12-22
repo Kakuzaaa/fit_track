@@ -1,5 +1,6 @@
 package com.example.fitnesstracker.util
 
+import com.example.fitnesstracker.domain.model.TrackingType
 import kotlin.math.roundToInt
 
 /**
@@ -39,7 +40,7 @@ object CalorieCalculator {
      * якорными точками таблицы; за пределами таблицы значения клампятся.
      */
     fun metForSpeed(speedKmh: Double): Double {
-        if (speedKmh <= metSpeedTable.first().first) return metSpeedTable.first().second
+        if (speedKmh.isNaN() || speedKmh <= metSpeedTable.first().first) return metSpeedTable.first().second
         if (speedKmh >= metSpeedTable.last().first) return metSpeedTable.last().second
         for (i in 0 until metSpeedTable.lastIndex) {
             val (speed1, met1) = metSpeedTable[i]
@@ -56,7 +57,9 @@ object CalorieCalculator {
      * Кардио (ходьба / бег): Kcal = MET × вес(кг) × время(часы).
      */
     fun cardioKcal(bodyWeightKg: Double, durationMinutes: Double, speedKmh: Double): Int {
-        if (durationMinutes <= 0.0 || speedKmh <= 0.0) return 0
+        if (!bodyWeightKg.isFinite() || bodyWeightKg <= 0.0) return 0
+        if (!durationMinutes.isFinite() || durationMinutes <= 0.0) return 0
+        if (!speedKmh.isFinite() || speedKmh <= 0.0) return 0
         val kcal = metForSpeed(speedKmh) * bodyWeightKg * (durationMinutes / 60.0)
         return kcal.roundToInt().coerceAtLeast(1)
     }
@@ -66,7 +69,11 @@ object CalorieCalculator {
      * t = S / V × 60.
      */
     fun minutesFromDistance(distanceKm: Double, speedKmh: Double): Double =
-        if (speedKmh > 0.0 && distanceKm > 0.0) distanceKm / speedKmh * 60.0 else 0.0
+        if (speedKmh.isFinite() && distanceKm.isFinite() && speedKmh > 0.0 && distanceKm > 0.0) {
+            distanceKm / speedKmh * 60.0
+        } else {
+            0.0
+        }
 
     /**
      * Силовые упражнения на повторения:
@@ -83,9 +90,11 @@ object CalorieCalculator {
         extraWeightKg: Float? = null
     ): Int {
         if (reps <= 0) return 0
+        if (!bodyWeightKg.isFinite() || bodyWeightKg <= 0.0) return 0
+        val extra = extraWeightKg?.takeIf { it.isFinite() && it > 0f } ?: 0f
         val bodyWeightFactor = bodyWeightKg / DEFAULT_BODY_WEIGHT_KG
         // ~0.005 ккал за 1 повторение на каждый кг отягощения (механическая работа с КПД мышц).
-        val extraPerRep = (extraWeightKg ?: 0f) * 0.005
+        val extraPerRep = extra * 0.005
         val kcal = (kcalPerRepReference * bodyWeightFactor + extraPerRep) * reps
         return kcal.roundToInt().coerceAtLeast(1)
     }
@@ -94,8 +103,18 @@ object CalorieCalculator {
      * Статические удержания (планка): Kcal = MET × вес(кг) × время(часы).
      */
     fun staticHoldKcal(bodyWeightKg: Double, durationMinutes: Double, met: Double = PLANK_MET): Int {
-        if (durationMinutes <= 0.0) return 0
+        if (!bodyWeightKg.isFinite() || bodyWeightKg <= 0.0) return 0
+        if (!durationMinutes.isFinite() || durationMinutes <= 0.0) return 0
+        if (!met.isFinite() || met <= 0.0) return 0
         val kcal = met * bodyWeightKg * (durationMinutes / 60.0)
         return kcal.roundToInt().coerceAtLeast(1)
+    }
+
+    /** Энергоёмкость пользовательского упражнения по умолчанию. */
+    fun defaultKcalFactor(trackingType: TrackingType): Double = when (trackingType) {
+        TrackingType.REPS -> 0.35
+        TrackingType.REPS_WEIGHT -> 0.30
+        TrackingType.DURATION -> 3.8
+        TrackingType.CARDIO_SPEED -> 0.0
     }
 }

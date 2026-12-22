@@ -59,16 +59,20 @@ private val DarkColorScheme = darkColorScheme(
     outline = DarkOutline
 )
 
+/** Итоговая тёмная/светлая тема с учётом пользовательского режима и системной настройки. */
+@Composable
+fun isDarkThemeEnabled(themeMode: ThemeMode): Boolean = when (themeMode) {
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+}
+
 @Composable
 fun FitnessTrackerTheme(
     themeMode: ThemeMode,
     content: @Composable () -> Unit
 ) {
-    val darkTheme = when (themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
-    }
+    val darkTheme = isDarkThemeEnabled(themeMode)
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
         typography = AppTypography,

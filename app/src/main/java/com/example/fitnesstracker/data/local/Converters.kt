@@ -14,11 +14,13 @@ class Converters {
     fun categoryToOrdinal(category: ExerciseCategory): Int = category.ordinal
 
     @TypeConverter
-    fun ordinalToCategory(ordinal: Int): ExerciseCategory = ExerciseCategory.entries[ordinal]
+    fun ordinalToCategory(ordinal: Int): ExerciseCategory =
+        ExerciseCategory.entries.getOrElse(ordinal) { ExerciseCategory.BODYWEIGHT }
 
     @TypeConverter
     fun trackingTypeToOrdinal(trackingType: TrackingType): Int = trackingType.ordinal
 
     @TypeConverter
-    fun ordinalToTrackingType(ordinal: Int): TrackingType = TrackingType.entries[ordinal]
+    fun ordinalToTrackingType(ordinal: Int): TrackingType =
+        TrackingType.entries.getOrElse(ordinal) { TrackingType.REPS }
 }

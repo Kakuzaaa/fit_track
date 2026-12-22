@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fitnesstracker.domain.model.Exercise
+import com.example.fitnesstracker.domain.model.TrackingType
 import com.example.fitnesstracker.domain.model.WorkoutTemplate
 import com.example.fitnesstracker.domain.model.WorkoutTemplateItem
 import com.example.fitnesstracker.domain.repository.ExerciseRepository
@@ -79,10 +80,11 @@ fun WorkoutTemplatesSheet(
     onStartExercise: (exerciseId: Long, reps: Int?, weightKg: Float?, durationMinutes: Float?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val templates by workoutRepository.observeTemplates()
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val exercises by exerciseRepository.observeExercises()
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    // Flow создаётся один раз: иначе каждая рекомпозиция пересоздаёт и перезапускает коллектор.
+    val templatesFlow = remember(workoutRepository) { workoutRepository.observeTemplates() }
+    val exercisesFlow = remember(exerciseRepository) { exerciseRepository.observeExercises() }
+    val templates by templatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val exercises by exercisesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val scope = rememberCoroutineScope()
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -91,6 +93,7 @@ fun WorkoutTemplatesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
         ) {
             Row(
@@ -155,7 +158,6 @@ fun WorkoutTemplatesSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
-            Spacer(modifier = Modifier.navigationBarsPadding())
         }
     }
 
@@ -378,13 +380,32 @@ private fun CreateTemplateDialog(
                 onClick = {
                     if (title.isNotBlank() && selectedExercises.isNotEmpty()) {
                         val items = selectedExercises.mapIndexed { index, ex ->
-                            WorkoutTemplateItem(
-                                exerciseId = ex.id,
-                                exerciseName = ex.displayName,
-                                orderIndex = index,
-                                targetSets = 3,
-                                targetReps = 10
-                            )
+                            // Цели зависят от типа учёта: для статики это минуты, для кардио
+                            // повторы/подходы не задаём, для силовых — 3×10.
+                            when (ex.trackingType) {
+                                TrackingType.DURATION -> WorkoutTemplateItem(
+                                    exerciseId = ex.id,
+                                    exerciseName = ex.displayName,
+                                    orderIndex = index,
+                                    targetSets = 3,
+                                    targetReps = null,
+                                    targetDurationMinutes = 1f
+                                )
+                                TrackingType.CARDIO_SPEED -> WorkoutTemplateItem(
+                                    exerciseId = ex.id,
+                                    exerciseName = ex.displayName,
+                                    orderIndex = index,
+                                    targetSets = 1,
+                                    targetReps = null
+                                )
+                                TrackingType.REPS, TrackingType.REPS_WEIGHT -> WorkoutTemplateItem(
+                                    exerciseId = ex.id,
+                                    exerciseName = ex.displayName,
+                                    orderIndex = index,
+                                    targetSets = 3,
+                                    targetReps = 10
+                                )
+                            }
                         }
                         onSave(
                             WorkoutTemplate(

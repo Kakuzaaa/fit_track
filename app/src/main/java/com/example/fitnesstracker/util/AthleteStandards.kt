@@ -26,7 +26,7 @@ data class ExerciseStandard(
 )
 
 /**
- * Офлайн-таблица нормативов:exerciseId → пороги. Без миграции БД,
+ * Офлайн-таблица нормативов: exerciseId → пороги. Без миграции БД,
  * уровень считается на лету из логов и текущего ввода.
  */
 object AthleteStandards {
@@ -66,21 +66,25 @@ object AthleteStandards {
         38L to ExerciseStandard(false, listOf(4, 8, 14)),    // Отжимания в стойке
         40L to ExerciseStandard(false, listOf(15, 30, 45)),  // Берпи
         41L to ExerciseStandard(false, listOf(3, 8, 15)),    // Пистолетик
-        // Пакет «Здоровая спина»
-        43L to ExerciseStandard(false, listOf(20, 35, 50)),  // Ягодичный мостик
-        44L to ExerciseStandard(false, listOf(25, 40, 60)),  // Супермен
-        45L to ExerciseStandard(true, listOf(30, 60, 120)),  // Лодочка
-        46L to ExerciseStandard(true, listOf(40, 90, 180)),  // Боковая планка
-        47L to ExerciseStandard(false, listOf(25, 40, 60)),  // Гиперэкстензия
-        48L to ExerciseStandard(false, listOf(20, 35, 55))   // Мёртвый жук
+        // Пакет «Здоровая спина» (id по DefaultExercises: 44 — мостик, 45 — супермен,
+        // 46 — лодочка, 47 — боковая планка, 48 — гиперэкстензия, 49 — мёртвый жук)
+        44L to ExerciseStandard(false, listOf(20, 35, 50)),  // Ягодичный мостик
+        45L to ExerciseStandard(false, listOf(25, 40, 60)),  // Супермен
+        46L to ExerciseStandard(true, listOf(30, 60, 120)),  // Лодочка
+        47L to ExerciseStandard(true, listOf(40, 90, 180)),  // Боковая планка
+        48L to ExerciseStandard(false, listOf(25, 40, 60)),  // Гиперэкстензия
+        49L to ExerciseStandard(false, listOf(20, 35, 55))   // Мёртвый жук
     )
 
     fun hasStandard(exerciseId: Long): Boolean = standards.containsKey(exerciseId)
 
+    /** true — норматив измеряется в секундах (статика), false — в повторениях; null — норматива нет. */
+    fun isTimedExercise(exerciseId: Long): Boolean? = standards[exerciseId]?.inSeconds
+
     /** Уровень по текущему значению; null — если упражнение вне нормативов или значение пустое. */
     fun levelFor(exerciseId: Long, value: Float): AthleteLevel? {
         val standard = standards[exerciseId] ?: return null
-        if (value <= 0f) return null
+        if (!value.isFinite() || value <= 0f) return null
         val t = standard.thresholds
         return when {
             value >= t[2] -> AthleteLevel.ELITE

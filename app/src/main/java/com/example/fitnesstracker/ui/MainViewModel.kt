@@ -2,10 +2,12 @@ package com.example.fitnesstracker.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.fitnesstracker.domain.model.UserSettings
+import com.example.fitnesstracker.domain.model.ThemeMode
 import com.example.fitnesstracker.domain.repository.SettingsRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 /**
@@ -13,6 +15,9 @@ import kotlinx.coroutines.flow.stateIn
  */
 class MainViewModel(settingsRepository: SettingsRepository) : ViewModel() {
 
-    val settings: StateFlow<UserSettings> = settingsRepository.settings
-        .stateIn(viewModelScope, SharingStarted.Eagerly, UserSettings.DEFAULT)
+    /** Только режим темы: изменения веса/цели/таймера не должны перерисовывать корень приложения. */
+    val themeMode: StateFlow<ThemeMode> = settingsRepository.settings
+        .map { it.themeMode }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
 }

@@ -9,6 +9,8 @@ import com.example.fitnesstracker.domain.model.WorkoutLog
 import com.example.fitnesstracker.domain.repository.WorkoutRepository
 import com.example.fitnesstracker.util.CalorieCalculator
 import com.example.fitnesstracker.util.Formatters
+import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,10 +18,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 
 /**
  * Группа результатов поиска за один день.
@@ -36,12 +38,15 @@ data class HistorySearchResultGroup(
  * («Отжимания · Классические: 45 раз, 3 подхода»).
  */
 data class DayExerciseSummary(
+    val exerciseId: Long,
     val name: String,
     val trackingType: TrackingType,
     val sets: Int,
     val totalReps: Int,
     val totalMinutes: Float,
     val totalDistance: Float,
+    /** Суммарный тоннаж (вес × повторы) для упражнений с отягощением. */
+    val totalWeightKg: Float,
     val totalKcal: Int,
     val entries: List<WorkoutLog>
 )
@@ -52,17 +57,36 @@ class HistoryViewModel(private val workoutRepository: WorkoutRepository) : ViewM
     val dayStats: StateFlow<List<DayStats>> = workoutRepository.observeDayStats()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private val _todayEpochDay = MutableStateFlow(LocalDate.now().toEpochDay())
+
     private val _selectedDay = MutableStateFlow(LocalDate.now().toEpochDay())
     val selectedDay: StateFlow<Long> = _selectedDay.asStateFlow()
+
+    /**
+     * Обновление «сегодня» при возврате на экран: иначе после полуночи недельный
+     * график и выбранный день остаются во вчерашней системе координат.
+     */
+    fun refreshToday() {
+        val today = LocalDate.now().toEpochDay()
+        val previousToday = _todayEpochDay.value
+        if (today == previousToday) return
+        _todayEpochDay.value = today
+        if (_selectedDay.value == previousToday) {
+            _selectedDay.value = today
+        }
+    }
 
     val dayLogs: StateFlow<List<WorkoutLog>> = _selectedDay
         .flatMapLatest { day -> workoutRepository.observeLogsForDay(day) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Последние 7 дней (включая сегодня) с нулевым заполнением — для недельного графика. */
-    val weekStats: StateFlow<List<Pair<LocalDate, DayStats>>> = dayStats.map { all ->
+    val weekStats: StateFlow<List<Pair<LocalDate, DayStats>>> = combine(
+        _todayEpochDay,
+        dayStats
+    ) { todayEpochDay, all ->
         val byDay = all.associateBy { it.dateEpochDay }
-        val today = LocalDate.now()
+        val today = LocalDate.ofEpochDay(todayEpochDay)
         (6 downTo 0).map { offset ->
             val date = today.minusDays(offset.toLong())
             val stats = byDay[date.toEpochDay()] ?: DayStats(date.toEpochDay(), 0, 0, 0)
@@ -88,6 +112,7 @@ class HistoryViewModel(private val workoutRepository: WorkoutRepository) : ViewM
     /**
      * Поиск по журналу тренировок: совпадение по имени упражнения, хвату,
      * названию дня/дате, весу, повторениям или дистанции.
+     * Фильтрация выполняется на Dispatchers.Default, чтобы не нагружать Main.
      */
     val searchResults: StateFlow<List<HistorySearchResultGroup>> = combine(
         _searchQuery,
@@ -114,7 +139,8 @@ class HistoryViewModel(private val workoutRepository: WorkoutRepository) : ViewM
                 )
             }.sortedByDescending { it.dateEpochDay }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
         viewModelScope.launch {
@@ -123,19 +149,25 @@ class HistoryViewModel(private val workoutRepository: WorkoutRepository) : ViewM
     }
 
     val daySummaries: StateFlow<List<DayExerciseSummary>> = dayLogs.map { logs ->
-        logs.groupBy { it.exerciseNameSnapshot }.map { (name, entries) ->
+        // Группируем по (exerciseId, snapshot-имя): разные упражнения с одинаковым названием
+        // не смешиваются, а переименование упражнения сохраняет историю по снапшотам.
+        logs.groupBy { it.exerciseId to it.exerciseNameSnapshot }.map { (key, entries) ->
             val first = entries.first()
+            val trackingType = when {
+                first.speedKmh != null -> TrackingType.CARDIO_SPEED
+                first.durationMinutes != null && first.reps == null -> TrackingType.DURATION
+                entries.any { it.weightKg != null } -> TrackingType.REPS_WEIGHT
+                else -> TrackingType.REPS
+            }
             DayExerciseSummary(
-                name = name,
-                trackingType = when {
-                    first.speedKmh != null -> TrackingType.CARDIO_SPEED
-                    first.durationMinutes != null && first.reps == null -> TrackingType.DURATION
-                    else -> TrackingType.REPS
-                },
+                exerciseId = key.first,
+                name = key.second,
+                trackingType = trackingType,
                 sets = entries.size,
                 totalReps = entries.sumOf { it.reps ?: 0 },
                 totalMinutes = entries.sumOf { effectiveMinutes(it) }.toFloat(),
                 totalDistance = entries.sumOf { (it.distanceKm ?: 0f).toDouble() }.toFloat(),
+                totalWeightKg = entries.sumOf { ((it.weightKg ?: 0f) * (it.reps ?: 0)).toDouble() }.toFloat(),
                 totalKcal = entries.sumOf { it.caloriesBurned },
                 entries = entries.sortedBy { it.timestamp }
             )
@@ -176,6 +208,11 @@ class HistoryViewModel(private val workoutRepository: WorkoutRepository) : ViewM
             workoutRepository.insert(copy)
             refreshBestStats()
         }
+    }
+
+    /** Пересчитать лучшие результаты (например, после сохранения нового подхода). */
+    fun reloadBestStats() {
+        viewModelScope.launch { refreshBestStats() }
     }
 
     private suspend fun refreshBestStats() {

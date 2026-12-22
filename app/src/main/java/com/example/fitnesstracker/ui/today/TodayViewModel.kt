@@ -11,6 +11,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -52,8 +53,10 @@ class TodayViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TodaySummary(0, 0, 0f))
 
     /** Текущий стрик — сколько дней подряд были тренировки (сегодня или до вчерашнего). */
-    val streak: StateFlow<Int> = workoutRepository.observeDayStats()
-        .map { stats -> computeStreak(stats) }
+    val streak: StateFlow<Int> = combine(
+        _todayEpochDay,
+        workoutRepository.observeDayStats()
+    ) { todayEpochDay, stats -> computeStreak(stats, todayEpochDay) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     /** Дневная цель по калориям; 0 — функция выключена. */
@@ -100,9 +103,9 @@ class TodayViewModel(
                 (log.speedKmh ?: 0f).toDouble()
             )
 
-    private fun computeStreak(stats: List<DayStats>): Int {
+    private fun computeStreak(stats: List<DayStats>, todayEpochDay: Long): Int {
         val activeDays = stats.filter { it.entries > 0 }.map { it.dateEpochDay }.toSet()
-        var day = LocalDate.now().toEpochDay()
+        var day = todayEpochDay
         if (day !in activeDays) day -= 1 // сегодня ещё может быть без тренировок
         var streak = 0
         while (day in activeDays) {

@@ -43,11 +43,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SuggestionChip
-import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -201,26 +200,10 @@ fun ExerciseTechniqueSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 guide.primaryMuscles.forEach { muscle ->
-                    SuggestionChip(
-                        onClick = {},
-                        label = { Text(text = muscle, fontWeight = FontWeight.SemiBold) },
-                        colors = SuggestionChipDefaults.suggestionChipColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            labelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        border = null
-                    )
+                    MuscleChip(text = muscle, primary = true)
                 }
                 guide.secondaryMuscles.forEach { muscle ->
-                    SuggestionChip(
-                        onClick = {},
-                        label = { Text(text = muscle) },
-                        colors = SuggestionChipDefaults.suggestionChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        border = null
-                    )
+                    MuscleChip(text = muscle, primary = false)
                 }
             }
 
@@ -367,16 +350,22 @@ private fun AnimationContainer(assetName: String?, category: ExerciseCategory) {
                     }
                 } else {
                     val context = LocalContext.current
-                    val imageLoader = remember {
-                        ImageLoader.Builder(context)
+                    val appContext = context.applicationContext
+                    val imageLoader = remember(appContext) {
+                        ImageLoader.Builder(appContext)
                             .components {
                                 if (Build.VERSION.SDK_INT >= 28) {
                                     add(ImageDecoderDecoder.Factory())
                                 } else {
+                                    // На API 26–27 анимированный WebP полноценно не декодируется
+                                    // (ImageDecoder для него появился только в API 28).
                                     add(GifDecoder.Factory())
                                 }
                             }
                             .build()
+                    }
+                    DisposableEffect(imageLoader) {
+                        onDispose { imageLoader.shutdown() }
                     }
                     val model = if (assetName.startsWith("http://") || assetName.startsWith("https://")) {
                         assetName
@@ -428,6 +417,31 @@ private fun AnimationContainer(assetName: String?, category: ExerciseCategory) {
                 PulsingCategoryPlaceholder(category)
             }
         }
+    }
+}
+
+/** Статичный бейдж мышцы: не притворяется кликабельной кнопкой для TalkBack. */
+@Composable
+private fun MuscleChip(text: String, primary: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (primary) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+        }
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (primary) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
     }
 }
 

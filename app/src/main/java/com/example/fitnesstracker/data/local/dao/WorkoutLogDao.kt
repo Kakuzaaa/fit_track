@@ -3,6 +3,7 @@ package com.example.fitnesstracker.data.local.dao
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.example.fitnesstracker.data.local.entity.WorkoutLogEntity
@@ -69,6 +70,9 @@ interface WorkoutLogDao {
 
     @Insert
     suspend fun insert(log: WorkoutLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(logs: List<WorkoutLogEntity>): List<Long>
 
     @Update
     suspend fun update(log: WorkoutLogEntity)

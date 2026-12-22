@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -105,20 +106,18 @@ fun TodayScreen(snackbarHostState: SnackbarHostState) {
     val restTimerSeconds by viewModel.restTimerSeconds.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var showQuickLog by remember { mutableStateOf(false) }
-    var showTemplates by remember { mutableStateOf(false) }
+    var showQuickLog by rememberSaveable { mutableStateOf(false) }
+    var showTemplates by rememberSaveable { mutableStateOf(false) }
 
     // Таймер отдыха: запускается после сохранения нового подхода или «+1».
     var restEndsAt by rememberSaveable { mutableStateOf(0L) }
     var restTotalMs by rememberSaveable { mutableStateOf(0L) }
-    var nowMs by remember { mutableStateOf(0L) }
 
     val startRestTimer = {
         if (restTimerSeconds > 0) {
-            val now = System.currentTimeMillis()
-            restTotalMs = restTimerSeconds * 1000L
-            restEndsAt = now + restTotalMs
-            nowMs = now
+            val total = restTimerSeconds * 1000L
+            restTotalMs = total
+            restEndsAt = System.currentTimeMillis() + total
         }
     }
 
@@ -140,17 +139,16 @@ fun TodayScreen(snackbarHostState: SnackbarHostState) {
         }
     }
 
-    // Обратный отсчёт отдыха; по завершении — вибрация и снекбар.
+    // Ожидание конца отдыха: один delay на цель, без ежеминутной перерисовки экрана.
+    // Сам обратный отсчёт рисует изолированный composable RestTimerCapsule.
     LaunchedEffect(restEndsAt) {
-        if (restEndsAt > 0L) {
-            while (System.currentTimeMillis() < restEndsAt) {
-                nowMs = System.currentTimeMillis()
-                delay(250)
-            }
-            restEndsAt = 0L
-            nowMs = 0L
+        val target = restEndsAt
+        if (target > 0L) {
+            val waitMs = target - System.currentTimeMillis()
+            if (waitMs > 0L) delay(waitMs)
             vibrateOnce(context)
-            snackbarHostState.showSnackbar("Отдых закончен — за работу 💪")
+            restEndsAt = 0L
+            scope.launch { snackbarHostState.showSnackbar("Отдых закончен — за работу 💪") }
         }
     }
 
@@ -242,91 +240,24 @@ fun TodayScreen(snackbarHostState: SnackbarHostState) {
             }
         }
 
-        // Плавающий таймер отдыха над FAB.
-        val currentMs = if (nowMs > 0L) nowMs else System.currentTimeMillis()
-        val remainingMs = restEndsAt - currentMs
-        if (restEndsAt > 0L && remainingMs > 0) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                shadowElevation = 8.dp,
-                color = MaterialTheme.colorScheme.surface,
+        // Плавающий таймер отдыха над FAB: тикает только собственная капсула,
+        // а не весь экран «Сегодня».
+        if (restEndsAt > System.currentTimeMillis()) {
+            RestTimerCapsule(
+                endsAt = restEndsAt,
+                totalMs = restTotalMs,
+                onMinus15 = {
+                    restEndsAt = (restEndsAt - 15_000L).coerceAtLeast(System.currentTimeMillis())
+                },
+                onPlus30 = {
+                    restEndsAt += 30_000L
+                    restTotalMs += 30_000L
+                },
+                onSkip = { restEndsAt = 0L },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 96.dp)
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.Timer,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Отдых: ${Formatters.countdown(remainingMs)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        IconButton(
-                            onClick = { restEndsAt = 0L },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Остановить таймер отдыха",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { (remainingMs.toFloat() / restTotalMs.coerceAtLeast(1L)).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(6.dp)),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                restEndsAt = (restEndsAt - 15_000L).coerceAtLeast(System.currentTimeMillis())
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text("-15 с", style = MaterialTheme.typography.labelMedium)
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                restEndsAt += 30_000L
-                                restTotalMs += 30_000L
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text("+30 с", style = MaterialTheme.typography.labelMedium)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                restEndsAt = 0L
-                                nowMs = 0L
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text("Пропустить", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
+            )
         }
 
         ExtendedFloatingActionButton(
@@ -363,6 +294,103 @@ fun TodayScreen(snackbarHostState: SnackbarHostState) {
             },
             onDismiss = { showTemplates = false }
         )
+    }
+}
+
+/**
+ * Плавающая капсула таймера отдыха. Собственное состояние [remainingMs]
+ * обновляется только внутри этого composable, поэтому тик раз в 250 мс
+ * не вызывает рекомпозицию списка подходов и всей сводки.
+ */
+@Composable
+private fun RestTimerCapsule(
+    endsAt: Long,
+    totalMs: Long,
+    onMinus15: () -> Unit,
+    onPlus30: () -> Unit,
+    onSkip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var remainingMs by remember(endsAt) {
+        mutableLongStateOf((endsAt - System.currentTimeMillis()).coerceAtLeast(0L))
+    }
+    LaunchedEffect(endsAt) {
+        while (true) {
+            val remaining = (endsAt - System.currentTimeMillis()).coerceAtLeast(0L)
+            remainingMs = remaining
+            if (remaining <= 0L) break
+            delay(250)
+        }
+    }
+    if (remainingMs <= 0L) return
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        shadowElevation = 8.dp,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Timer,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Отдых: ${Formatters.countdown(remainingMs)}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                IconButton(onClick = onSkip) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Остановить таймер отдыха",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { (remainingMs.toFloat() / totalMs.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = onMinus15,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("-15 с", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                    onClick = onPlus30,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("+30 с", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = onSkip,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("Пропустить", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
     }
 }
 

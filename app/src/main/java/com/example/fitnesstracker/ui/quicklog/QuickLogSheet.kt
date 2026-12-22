@@ -2,6 +2,8 @@ package com.example.fitnesstracker.ui.quicklog
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,8 +32,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -40,7 +40,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -63,7 +62,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fitnesstracker.domain.model.Exercise
 import com.example.fitnesstracker.domain.model.ExerciseCategory
-import com.example.fitnesstracker.domain.model.ExercisePackage
 import com.example.fitnesstracker.domain.model.ExerciseProgressions
 import com.example.fitnesstracker.domain.model.TrackingType
 import com.example.fitnesstracker.domain.model.WorkoutLog
@@ -76,6 +74,9 @@ import com.example.fitnesstracker.util.AthleteStandards
 import com.example.fitnesstracker.util.Formatters
 import java.time.LocalDate
 import kotlin.math.roundToInt
+
+/** Промежуточный или полный десятичный ввод: «8», «8,», «8,5», «,5» (но не одна точка/запятая). */
+private val DECIMAL_INPUT_REGEX = Regex("(\\d+[.,]?\\d*|[.,]\\d+)")
 
 /**
  * BottomSheet быстрого добавления / редактирования: поиск + чипсы категорий
@@ -90,6 +91,7 @@ fun QuickLogSheet(viewModel: QuickLogViewModel, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
         ) {
             val selected = state.selected
@@ -99,7 +101,6 @@ fun QuickLogSheet(viewModel: QuickLogViewModel, onDismiss: () -> Unit) {
                 ExerciseFormContent(exercise = selected, state = state, viewModel = viewModel)
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Spacer(modifier = Modifier.navigationBarsPadding())
         }
     }
 
@@ -112,9 +113,10 @@ fun QuickLogSheet(viewModel: QuickLogViewModel, onDismiss: () -> Unit) {
         )
     }
 
-    if (state.showEditExerciseDialog && state.editingExercise != null) {
+    val editingExercise = state.editingExercise
+    if (state.showEditExerciseDialog && editingExercise != null) {
         EditExerciseDialog(
-            exercise = state.editingExercise!!,
+            exercise = editingExercise,
             onSave = viewModel::saveEditedExercise,
             onDelete = viewModel::deleteEditedExercise,
             onDismiss = viewModel::dismissEditExerciseDialog
@@ -213,27 +215,6 @@ private fun ExercisePickerContent(state: QuickLogUiState, viewModel: QuickLogVie
                 )
             }
         }
-
-        // Пакеты упражнений — пока не импортированы.
-        val availablePackages = viewModel.packages.filter { pack ->
-            state.allExercises.none { it.id == pack.exerciseIds.first() }
-        }
-        if (availablePackages.isNotEmpty()) {
-            item(key = "packages_title") {
-                Text(
-                    text = "Пакеты упражнений",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 14.dp, bottom = 6.dp)
-                )
-            }
-            items(availablePackages, key = { "pkg_${it.id}" }) { pack ->
-                ExercisePackageCard(
-                    pack = pack,
-                    onImport = { viewModel.importPackage(pack.id) }
-                )
-            }
-        }
     }
 
     techniqueExercise?.let { ex ->
@@ -248,43 +229,13 @@ private fun ExercisePickerContent(state: QuickLogUiState, viewModel: QuickLogVie
     }
 
     progressExercise?.let { ex ->
-        val logs: List<WorkoutLog> by viewModel.observeLogsForExercise(ex.id).collectAsStateWithLifecycle(initialValue = emptyList())
+        val logsFlow = remember(ex.id) { viewModel.observeLogsForExercise(ex.id) }
+        val logs: List<WorkoutLog> by logsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
         ExerciseProgressSheet(
             exercise = ex,
             logs = logs,
             onDismiss = { progressExercise = null }
         )
-    }
-}
-
-@Composable
-private fun ExercisePackageCard(pack: ExercisePackage, onImport: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        )
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = "📦 ${pack.title}",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = pack.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onImport,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(text = "Импортировать (+${pack.exerciseIds.size})")
-            }
-        }
     }
 }
 
@@ -435,12 +386,14 @@ private fun ExerciseFormContent(exercise: Exercise, state: QuickLogUiState, view
     var showTechnique by remember { mutableStateOf(false) }
     var showProgress by remember { mutableStateOf(false) }
 
-    Column {
+    // Форма прокручивается: на невысоких экранах и при крупном шрифте кнопка «Сохранить»
+    // остаётся доступной над системной навигационной панелью.
+    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { viewModel.clearSelection() }) {
+            IconButton(onClick = { viewModel.clearSelection() }, enabled = !state.isSaving) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "К списку упражнений"
@@ -604,18 +557,33 @@ private fun ExerciseFormContent(exercise: Exercise, state: QuickLogUiState, view
             }
         }
 
+        state.saveError?.let { error ->
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
 
         Button(
             onClick = { viewModel.save() },
-            enabled = state.previewKcal > 0,
+            enabled = state.previewKcal > 0 && !state.isSaving,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp),
             shape = RoundedCornerShape(16.dp)
         ) {
             Text(
-                text = if (state.editingLog != null) "Сохранить изменения" else "Сохранить",
+                text = when {
+                    state.isSaving -> "Сохранение…"
+                    state.editingLog != null -> "Сохранить изменения"
+                    else -> "Сохранить"
+                },
                 style = MaterialTheme.typography.titleMedium
             )
         }
@@ -633,8 +601,8 @@ private fun ExerciseFormContent(exercise: Exercise, state: QuickLogUiState, view
     }
 
     if (showProgress) {
-        val logs: List<WorkoutLog> by viewModel.observeLogsForExercise(exercise.id)
-            .collectAsStateWithLifecycle(initialValue = emptyList())
+        val logsFlow = remember(exercise.id) { viewModel.observeLogsForExercise(exercise.id) }
+        val logs: List<WorkoutLog> by logsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
         ExerciseProgressSheet(
             exercise = exercise,
             logs = logs,
@@ -738,7 +706,14 @@ private fun RepsForm(state: QuickLogUiState, viewModel: QuickLogViewModel) {
             NumberField(
                 value = state.reps.toString(),
                 suffix = "повт.",
-                onValueChange = { it.toIntOrNull()?.let(viewModel::setReps) }
+                onValueChange = { input ->
+                    if (input.isBlank()) {
+                        viewModel.setReps(0)
+                    } else {
+                        val parsed = input.toIntOrNull()
+                        if (parsed != null) viewModel.setReps(parsed) else viewModel.setReps(0)
+                    }
+                }
             )
         }
     )
@@ -752,11 +727,9 @@ private val barbellWeightPresets = listOf(30f, 40f, 50f, 60f, 70f, 80f, 100f, 12
 @Composable
 private fun WeightForm(exercise: Exercise, state: QuickLogUiState, viewModel: QuickLogViewModel) {
     var showPlateCalc by remember { mutableStateOf(false) }
-    val isBarbell = exercise.category == ExerciseCategory.BARBELL ||
-        exercise.name.contains("штан", ignoreCase = true) ||
-        exercise.name.contains("жим", ignoreCase = true) ||
-        exercise.name.contains("присед", ignoreCase = true) ||
-        exercise.name.contains("тяга", ignoreCase = true)
+    // Только настоящие упражнения со штангой: «жим гантелей» или «приседания с гантелями»
+    // не должны получать пресеты штанги и калькулятор блинов.
+    val isBarbell = exercise.category == ExerciseCategory.BARBELL
 
     val label = if (isBarbell) "Вес штанги (кг)" else "Вес отягощения (кг)"
     val basePresets = if (isBarbell) barbellWeightPresets else dumbbellWeightPresets
@@ -790,9 +763,9 @@ private fun WeightForm(exercise: Exercise, state: QuickLogUiState, viewModel: Qu
         selectedValue = Formatters.number(state.weightKg),
         onSelect = { it.replace(',', '.').toFloatOrNull()?.let(viewModel::setWeight) }
     )
-    if (state.lastUsedWeightKg != null) {
+    state.lastUsedWeightKg?.let { lastWeight ->
         Text(
-            text = "Сохранён прошлый вес: ${Formatters.number(state.lastUsedWeightKg!!)} кг",
+            text = "Сохранён прошлый вес: ${Formatters.number(lastWeight)} кг",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp)
@@ -812,7 +785,15 @@ private fun WeightForm(exercise: Exercise, state: QuickLogUiState, viewModel: Qu
                 value = Formatters.number(state.weightKg),
                 suffix = "кг",
                 decimal = true,
-                onValueChange = { it.replace(',', '.').toFloatOrNull()?.let(viewModel::setWeight) }
+                onValueChange = { input ->
+                    val normalized = input.replace(',', '.')
+                    when {
+                        input.isBlank() -> viewModel.setWeight(0f)
+                        normalized.matches(DECIMAL_INPUT_REGEX) ->
+                            normalized.toFloatOrNull()?.let(viewModel::setWeight)
+                        else -> viewModel.setWeight(0f)
+                    }
+                }
             )
         }
     )
@@ -872,7 +853,15 @@ private fun CardioForm(exercise: Exercise, state: QuickLogUiState, viewModel: Qu
                 value = Formatters.number(state.distanceKm),
                 suffix = "км",
                 decimal = true,
-                onValueChange = { it.replace(',', '.').toFloatOrNull()?.let(viewModel::setDistance) }
+                onValueChange = { input ->
+                    val normalized = input.replace(',', '.')
+                    when {
+                        input.isBlank() -> viewModel.setDistance(0f)
+                        normalized.matches(DECIMAL_INPUT_REGEX) ->
+                            normalized.toFloatOrNull()?.let(viewModel::setDistance)
+                        else -> viewModel.setDistance(0f)
+                    }
+                }
             )
         }
     )
@@ -910,7 +899,13 @@ private fun CardioForm(exercise: Exercise, state: QuickLogUiState, viewModel: Qu
                 suffix = "мин",
                 decimal = true,
                 onValueChange = { input ->
-                    viewModel.setCardioDuration(input.replace(',', '.').toFloatOrNull())
+                    val normalized = input.replace(',', '.')
+                    when {
+                        input.isBlank() -> viewModel.setCardioDuration(null)
+                        normalized.matches(DECIMAL_INPUT_REGEX) ->
+                            normalized.toFloatOrNull()?.let(viewModel::setCardioDuration)
+                        else -> viewModel.setCardioDuration(null)
+                    }
                 }
             )
         }
@@ -951,7 +946,15 @@ private fun DurationForm(state: QuickLogUiState, viewModel: QuickLogViewModel) {
                 value = Formatters.number(state.durationMinutes),
                 suffix = "мин",
                 decimal = true,
-                onValueChange = { it.replace(',', '.').toFloatOrNull()?.let(viewModel::setDuration) }
+                onValueChange = { input ->
+                    val normalized = input.replace(',', '.')
+                    when {
+                        input.isBlank() -> viewModel.setDuration(0f)
+                        normalized.matches(DECIMAL_INPUT_REGEX) ->
+                            normalized.toFloatOrNull()?.let(viewModel::setDuration)
+                        else -> viewModel.setDuration(0f)
+                    }
+                }
             )
         }
     )

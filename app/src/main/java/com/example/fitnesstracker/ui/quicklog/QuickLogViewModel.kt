@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fitnesstracker.domain.model.Exercise
 import com.example.fitnesstracker.domain.model.ExerciseCategory
-import com.example.fitnesstracker.domain.model.ExercisePackage
 import com.example.fitnesstracker.domain.model.TrackingType
 import com.example.fitnesstracker.domain.model.WorkoutLog
 import com.example.fitnesstracker.domain.repository.ExerciseRepository
@@ -13,6 +12,8 @@ import com.example.fitnesstracker.domain.repository.WorkoutRepository
 import com.example.fitnesstracker.util.CalorieCalculator
 import com.example.fitnesstracker.util.Formatters
 import com.example.fitnesstracker.util.OneRepMaxCalculator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,7 +65,10 @@ data class QuickLogUiState(
     val targetDateEpochDay: Long? = null,
     /** Своё упражнение, открытое long-press'ом для правки/удаления. */
     val editingExercise: Exercise? = null,
-    val showEditExerciseDialog: Boolean = false
+    val showEditExerciseDialog: Boolean = false,
+    /** Идёт сохранение записи — блокирует повторное нажатие «Сохранить». */
+    val isSaving: Boolean = false,
+    val saveError: String? = null
 )
 
 class QuickLogViewModel(
@@ -79,10 +83,10 @@ class QuickLogViewModel(
     private val _saved = MutableSharedFlow<SavedEvent>(extraBufferCapacity = 1)
     val saved: SharedFlow<SavedEvent> = _saved.asSharedFlow()
 
-    /** Все доступные пакеты упражнений (показываются, пока не импортированы). */
-    val packages: List<ExercisePackage> = exerciseRepository.packages
-
     private var bodyWeightKg = CalorieCalculator.DEFAULT_BODY_WEIGHT_KG
+
+    /** Текущая задача загрузки упражнения (отменяется при быстром переключении). */
+    private var loadJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -107,26 +111,44 @@ class QuickLogViewModel(
     }
 
     fun selectExercise(exercise: Exercise) {
-        viewModelScope.launch {
-            val lastWeight = if (exercise.trackingType == TrackingType.REPS_WEIGHT) {
-                workoutRepository.getLastUsedWeight(exercise.id)
-            } else {
-                null
-            }
-            _state.update {
-                recalculate(
-                    it.copy(
-                        selected = exercise,
-                        editingLog = null,
-                        reps = defaultRepsFor(exercise),
-                        weightKg = lastWeight ?: 8f,
-                        lastUsedWeightKg = lastWeight,
-                        durationMinutes = if (exercise.trackingType == TrackingType.DURATION) 1f else 30f,
-                        distanceKm = defaultDistanceFor(exercise),
-                        cardioDurationMinutes = null,
-                        speedKmh = defaultSpeedFor(exercise)
-                    )
+        loadJob?.cancel()
+        // Выбор применяем сразу, а прошлый вес догружаем асинхронно и только если выбор не изменился.
+        _state.update {
+            recalculate(
+                it.copy(
+                    selected = exercise,
+                    editingLog = null,
+                    reps = defaultRepsFor(exercise),
+                    weightKg = 8f,
+                    lastUsedWeightKg = null,
+                    durationMinutes = if (exercise.trackingType == TrackingType.DURATION) 1f else 30f,
+                    distanceKm = defaultDistanceFor(exercise),
+                    cardioDurationMinutes = null,
+                    speedKmh = defaultSpeedFor(exercise),
+                    showCreateDialog = false,
+                    showEditExerciseDialog = false,
+                    editingExercise = null,
+                    saveError = null
                 )
+            )
+        }
+        if (exercise.trackingType != TrackingType.REPS_WEIGHT) return
+        loadJob = viewModelScope.launch {
+            val lastWeight = workoutRepository.getLastUsedWeight(exercise.id)
+            _state.update { current ->
+                // Не перезаписываем вес, если пользователь уже успел его изменить вручную.
+                if (current.selected?.id != exercise.id || current.editingLog != null ||
+                    current.lastUsedWeightKg != null || current.weightKg != 8f
+                ) {
+                    current
+                } else {
+                    recalculate(
+                        current.copy(
+                            weightKg = lastWeight ?: current.weightKg,
+                            lastUsedWeightKg = lastWeight
+                        )
+                    )
+                }
             }
         }
     }
@@ -135,7 +157,9 @@ class QuickLogViewModel(
      * Вход в режим редактирования существующей записи.
      */
     fun startEditing(log: WorkoutLog) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        _state.update { it.copy(selected = null, editingLog = null, saveError = null) }
+        loadJob = viewModelScope.launch {
             val exercise = exerciseRepository.getExercise(log.exerciseId) ?: return@launch
             _state.update {
                 recalculate(
@@ -143,14 +167,20 @@ class QuickLogViewModel(
                         selected = exercise,
                         editingLog = log,
                         targetDateEpochDay = log.dateEpochDay,
-                        reps = log.reps ?: 10,
-                        weightKg = log.weightKg ?: 8f,
-                        lastUsedWeightKg = log.weightKg,
-                        durationMinutes = log.durationMinutes ?: 1f,
+                        reps = (log.reps ?: 10).coerceIn(0, 1000),
+                        weightKg = (log.weightKg ?: 8f).let { w -> if (w.isFinite()) w.coerceIn(0f, 200f) else 8f },
+                        lastUsedWeightKg = log.weightKg?.takeIf { w -> w.isFinite() },
+                        durationMinutes = (log.durationMinutes ?: 1f).let { d -> if (d.isFinite()) d.coerceIn(0f, 600f) else 1f },
                         cardioDurationMinutes = log.durationMinutes
-                            .takeIf { exercise.trackingType == TrackingType.CARDIO_SPEED },
-                        speedKmh = log.speedKmh ?: defaultSpeedFor(exercise),
-                        distanceKm = log.distanceKm ?: defaultDistanceFor(exercise)
+                            ?.takeIf { exercise.trackingType == TrackingType.CARDIO_SPEED && it.isFinite() && it > 0f }
+                            ?.coerceIn(0f, 600f),
+                        speedKmh = (log.speedKmh ?: defaultSpeedFor(exercise)).let { s ->
+                            if (s.isFinite()) s.coerceIn(0.5f, 30f) else defaultSpeedFor(exercise)
+                        },
+                        distanceKm = (log.distanceKm ?: defaultDistanceFor(exercise)).let { d ->
+                            if (d.isFinite()) d.coerceIn(0f, 200f) else defaultDistanceFor(exercise)
+                        },
+                        saveError = null
                     )
                 )
             }
@@ -158,7 +188,7 @@ class QuickLogViewModel(
     }
 
     fun clearSelection() {
-        _state.update { recalculate(it.copy(selected = null, editingLog = null)) }
+        _state.update { recalculate(it.copy(selected = null, editingLog = null, saveError = null)) }
     }
 
     /**
@@ -174,7 +204,8 @@ class QuickLogViewModel(
                         targetDateEpochDay = null,
                         showCreateDialog = false,
                         showEditExerciseDialog = false,
-                        editingExercise = null
+                        editingExercise = null,
+                        saveError = null
                     )
                 )
             )
@@ -194,7 +225,8 @@ class QuickLogViewModel(
                         targetDateEpochDay = dateEpochDay,
                         showCreateDialog = false,
                         showEditExerciseDialog = false,
-                        editingExercise = null
+                        editingExercise = null,
+                        saveError = null
                     )
                 )
             )
@@ -205,13 +237,10 @@ class QuickLogViewModel(
      * Открытие для добавления ещё одного подхода конкретного упражнения в выбранный день.
      */
     fun openForExerciseAndDate(exerciseId: Long, dateEpochDay: Long) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        _state.update { it.copy(selected = null, editingLog = null, saveError = null) }
+        loadJob = viewModelScope.launch {
             val exercise = exerciseRepository.getExercise(exerciseId) ?: return@launch
-            val lastWeight = if (exercise.trackingType == TrackingType.REPS_WEIGHT) {
-                workoutRepository.getLastUsedWeight(exercise.id)
-            } else {
-                null
-            }
             _state.update {
                 recalculate(
                     it.copy(
@@ -219,17 +248,36 @@ class QuickLogViewModel(
                         editingLog = null,
                         targetDateEpochDay = dateEpochDay,
                         reps = defaultRepsFor(exercise),
-                        weightKg = lastWeight ?: 8f,
-                        lastUsedWeightKg = lastWeight,
+                        weightKg = 8f,
+                        lastUsedWeightKg = null,
                         durationMinutes = if (exercise.trackingType == TrackingType.DURATION) 1f else 30f,
                         distanceKm = defaultDistanceFor(exercise),
                         cardioDurationMinutes = null,
                         speedKmh = defaultSpeedFor(exercise),
                         showCreateDialog = false,
                         showEditExerciseDialog = false,
-                        editingExercise = null
+                        editingExercise = null,
+                        saveError = null
                     )
                 )
+            }
+            if (exercise.trackingType == TrackingType.REPS_WEIGHT) {
+                val lastWeight = workoutRepository.getLastUsedWeight(exercise.id)
+                _state.update { current ->
+                    if (current.selected?.id != exercise.id || current.editingLog != null ||
+                        current.targetDateEpochDay != dateEpochDay ||
+                        current.lastUsedWeightKg != null || current.weightKg != 8f
+                    ) {
+                        current
+                    } else {
+                        recalculate(
+                            current.copy(
+                                weightKg = lastWeight ?: current.weightKg,
+                                lastUsedWeightKg = lastWeight
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -243,7 +291,9 @@ class QuickLogViewModel(
         targetWeightKg: Float?,
         targetDurationMinutes: Float?
     ) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        _state.update { it.copy(selected = null, editingLog = null, saveError = null) }
+        loadJob = viewModelScope.launch {
             val exercise = exerciseRepository.getExercise(exerciseId) ?: return@launch
             _state.update {
                 recalculate(
@@ -253,15 +303,35 @@ class QuickLogViewModel(
                         targetDateEpochDay = null,
                         reps = targetReps ?: defaultRepsFor(exercise),
                         weightKg = targetWeightKg ?: 8f,
+                        lastUsedWeightKg = null,
                         durationMinutes = targetDurationMinutes ?: 1f,
                         distanceKm = defaultDistanceFor(exercise),
                         cardioDurationMinutes = null,
                         speedKmh = defaultSpeedFor(exercise),
                         showCreateDialog = false,
                         showEditExerciseDialog = false,
-                        editingExercise = null
+                        editingExercise = null,
+                        saveError = null
                     )
                 )
+            }
+            if (exercise.trackingType == TrackingType.REPS_WEIGHT) {
+                val lastWeight = workoutRepository.getLastUsedWeight(exercise.id)
+                _state.update { current ->
+                    if (current.selected?.id != exercise.id || current.editingLog != null ||
+                        current.lastUsedWeightKg != null ||
+                        (targetWeightKg == null && current.weightKg != 8f)
+                    ) {
+                        current
+                    } else {
+                        recalculate(
+                            current.copy(
+                                weightKg = targetWeightKg ?: lastWeight ?: current.weightKg,
+                                lastUsedWeightKg = lastWeight
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -271,20 +341,25 @@ class QuickLogViewModel(
     }
 
     fun setWeight(weightKg: Float) {
-        _state.update { recalculate(it.copy(weightKg = weightKg.coerceIn(0f, 200f))) }
+        val safe = if (weightKg.isFinite()) weightKg.coerceIn(0f, 200f) else 0f
+        _state.update { recalculate(it.copy(weightKg = safe)) }
     }
 
     fun setDuration(minutes: Float) {
-        _state.update { recalculate(it.copy(durationMinutes = minutes.coerceIn(0f, 600f))) }
+        val safe = if (minutes.isFinite()) minutes.coerceIn(0f, 600f) else 0f
+        _state.update { recalculate(it.copy(durationMinutes = safe)) }
     }
 
     fun setDistance(distanceKm: Float) {
-        _state.update { recalculate(it.copy(distanceKm = distanceKm.coerceIn(0f, 200f))) }
+        val safe = if (distanceKm.isFinite()) distanceKm.coerceIn(0f, 200f) else 0f
+        _state.update { recalculate(it.copy(distanceKm = safe)) }
     }
 
     fun changeDistance(delta: Float) {
+        if (!delta.isFinite()) return
         _state.update { current ->
-            val raw = current.distanceKm + delta
+            val base = if (current.distanceKm.isFinite()) current.distanceKm else 0f
+            val raw = base + delta
             val rounded = (kotlin.math.round(raw * 10f) / 10f).coerceIn(0.1f, 200f)
             recalculate(current.copy(distanceKm = rounded))
         }
@@ -292,13 +367,19 @@ class QuickLogViewModel(
 
     fun setCardioDuration(minutes: Float?) {
         _state.update {
-            // 0 и отрицательные значения трактуем как «не указано» — иначе степпер «минус»
-            // обнулял бы расчёт по расстоянию и блокировал сохранение.
-            recalculate(it.copy(cardioDurationMinutes = minutes?.takeIf { m -> m > 0f }?.coerceIn(0f, 600f)))
+            // 0, отрицательные значения и нечисловой ввод трактуем как «не указано» — иначе
+            // степпер «минус» обнулял бы расчёт по расстоянию и блокировал сохранение.
+            val safe = if (minutes != null && minutes.isFinite() && minutes > 0f) {
+                minutes.coerceIn(0f, 600f)
+            } else {
+                null
+            }
+            recalculate(it.copy(cardioDurationMinutes = safe))
         }
     }
 
     fun setSpeed(speedKmh: Float) {
+        if (!speedKmh.isFinite()) return
         _state.update { recalculate(it.copy(speedKmh = speedKmh.coerceIn(0.5f, 30f))) }
     }
 
@@ -331,12 +412,7 @@ class QuickLogViewModel(
         val factor = if (trackingType == original.trackingType) {
             original.baseMetOrKcalFactor
         } else {
-            when (trackingType) {
-                TrackingType.REPS -> 0.35
-                TrackingType.REPS_WEIGHT -> 0.30
-                TrackingType.DURATION -> 3.8
-                TrackingType.CARDIO_SPEED -> 0.0
-            }
+            CalorieCalculator.defaultKcalFactor(trackingType)
         }
         viewModelScope.launch {
             exerciseRepository.updateCustomExercise(
@@ -373,11 +449,6 @@ class QuickLogViewModel(
         }
     }
 
-    /** Импорт пакета упражнений в справочник (список обновится через Flow). */
-    fun importPackage(packageId: String) {
-        viewModelScope.launch { exerciseRepository.importExercisePackage(packageId) }
-    }
-
     /** Наблюдение за историей подходов конкретного упражнения для экрана прогресса. */
     fun observeLogsForExercise(exerciseId: Long): Flow<List<WorkoutLog>> =
         workoutRepository.observeLogsForExercise(exerciseId)
@@ -385,6 +456,7 @@ class QuickLogViewModel(
     fun save() {
         val current = _state.value
         val exercise = current.selected ?: return
+        if (current.isSaving) return
         val kcal = current.previewKcal
         if (kcal <= 0) return
         val original = current.editingLog
@@ -397,84 +469,125 @@ class QuickLogViewModel(
             }
             else -> System.currentTimeMillis()
         }
+        // Блокируем повторное нажатие «Сохранить» до завершения записи в БД.
+        _state.update { it.copy(isSaving = true, saveError = null) }
         viewModelScope.launch {
-            val log = WorkoutLog(
-                id = original?.id ?: 0L,
-                exerciseId = exercise.id,
-                exerciseNameSnapshot = exercise.displayName,
-                dateEpochDay = targetDay,
-                timestamp = timestamp,
-                reps = if (exercise.trackingType == TrackingType.REPS ||
-                    exercise.trackingType == TrackingType.REPS_WEIGHT
-                ) {
-                    current.reps.takeIf { it > 0 }
-                } else {
-                    null
-                },
-                weightKg = if (exercise.trackingType == TrackingType.REPS_WEIGHT) current.weightKg else null,
-                durationMinutes = when (exercise.trackingType) {
-                    TrackingType.CARDIO_SPEED -> current.cardioDurationMinutes
-                    TrackingType.DURATION -> current.durationMinutes.takeIf { it > 0 }
-                    else -> null
-                },
-                speedKmh = if (exercise.trackingType == TrackingType.CARDIO_SPEED) current.speedKmh else null,
-                distanceKm = if (exercise.trackingType == TrackingType.CARDIO_SPEED) {
-                    current.distanceKm.takeIf { it > 0 }
-                } else {
-                    null
-                },
-                caloriesBurned = kcal
-            )
-            var isPr = false
-            var prDesc: String? = null
+            try {
+                val log = WorkoutLog(
+                    id = original?.id ?: 0L,
+                    exerciseId = exercise.id,
+                    exerciseNameSnapshot = exercise.displayName,
+                    dateEpochDay = targetDay,
+                    timestamp = timestamp,
+                    reps = if (exercise.trackingType == TrackingType.REPS ||
+                        exercise.trackingType == TrackingType.REPS_WEIGHT
+                    ) {
+                        current.reps.takeIf { it > 0 }
+                    } else {
+                        null
+                    },
+                    weightKg = if (exercise.trackingType == TrackingType.REPS_WEIGHT) current.weightKg else null,
+                    durationMinutes = when (exercise.trackingType) {
+                        TrackingType.CARDIO_SPEED -> current.cardioDurationMinutes
+                        TrackingType.DURATION -> current.durationMinutes.takeIf { it > 0 }
+                        else -> null
+                    },
+                    speedKmh = if (exercise.trackingType == TrackingType.CARDIO_SPEED) current.speedKmh else null,
+                    distanceKm = if (exercise.trackingType == TrackingType.CARDIO_SPEED) {
+                        current.distanceKm.takeIf { it > 0 }
+                    } else {
+                        null
+                    },
+                    caloriesBurned = kcal
+                )
+                var isPr = false
+                var prDesc: String? = null
 
-            if (original == null) {
-                val previousLogs = workoutRepository.getLogsForExercise(exercise.id)
-                if (previousLogs.isNotEmpty()) {
-                    val currentWeight = log.weightKg ?: 0f
-                    val currentReps = log.reps ?: 0
-                    val current1Rm = if (currentWeight > 0f && currentReps > 0) {
-                        OneRepMaxCalculator.calculate1RmEpley(currentWeight, currentReps)
-                    } else 0f
-
-                    val prevMaxWeight = previousLogs.mapNotNull { it.weightKg }.maxOrNull() ?: 0f
-                    val prevMaxReps = previousLogs.mapNotNull { it.reps }.maxOrNull() ?: 0
-                    val prevMax1Rm = previousLogs.mapNotNull {
-                        val w = it.weightKg ?: 0f
-                        val r = it.reps ?: 0
-                        if (w > 0f && r > 0) OneRepMaxCalculator.calculate1RmEpley(w, r) else null
-                    }.maxOrNull() ?: 0f
-
-                    when {
-                        current1Rm > 0f && prevMax1Rm > 0f && current1Rm > prevMax1Rm -> {
-                            isPr = true
-                            prDesc = "1RM: ${Formatters.number(current1Rm)} кг (ранее ${Formatters.number(prevMax1Rm)} кг)"
-                        }
-                        currentWeight > 0f && prevMaxWeight > 0f && currentWeight > prevMaxWeight -> {
-                            isPr = true
-                            prDesc = "Вес: ${Formatters.number(currentWeight)} кг (ранее ${Formatters.number(prevMaxWeight)} кг)"
-                        }
-                        currentReps > 0 && prevMaxReps > 0 && currentReps > prevMaxReps && (currentWeight >= prevMaxWeight) -> {
-                            isPr = true
-                            prDesc = "Повторения: $currentReps раз (ранее $prevMaxReps)"
+                if (original == null) {
+                    val previousLogs = workoutRepository.getLogsForExercise(exercise.id)
+                    if (previousLogs.isNotEmpty()) {
+                        when (exercise.trackingType) {
+                            TrackingType.REPS, TrackingType.REPS_WEIGHT -> {
+                                val currentWeight = log.weightKg ?: 0f
+                                val currentReps = log.reps ?: 0
+                                val current1Rm = if (currentWeight > 0f && currentReps > 0) {
+                                    OneRepMaxCalculator.calculate1RmEpley(currentWeight, currentReps)
+                                } else {
+                                    0f
+                                }
+                                val prevMaxWeight = previousLogs.mapNotNull { it.weightKg }.maxOrNull() ?: 0f
+                                val prevMaxReps = previousLogs.mapNotNull { it.reps }.maxOrNull() ?: 0
+                                val prevMax1Rm = previousLogs.mapNotNull {
+                                    val w = it.weightKg ?: 0f
+                                    val r = it.reps ?: 0
+                                    if (w > 0f && r > 0) OneRepMaxCalculator.calculate1RmEpley(w, r) else null
+                                }.maxOrNull() ?: 0f
+                                when {
+                                    current1Rm > 0f && prevMax1Rm > 0f && current1Rm > prevMax1Rm -> {
+                                        isPr = true
+                                        prDesc = "1RM: ${Formatters.number(current1Rm)} кг (ранее ${Formatters.number(prevMax1Rm)} кг)"
+                                    }
+                                    currentWeight > 0f && prevMaxWeight > 0f && currentWeight > prevMaxWeight -> {
+                                        isPr = true
+                                        prDesc = "Вес: ${Formatters.number(currentWeight)} кг (ранее ${Formatters.number(prevMaxWeight)} кг)"
+                                    }
+                                    currentReps > 0 && prevMaxReps > 0 && currentReps > prevMaxReps && (currentWeight >= prevMaxWeight) -> {
+                                        isPr = true
+                                        prDesc = "Повторения: $currentReps раз (ранее $prevMaxReps)"
+                                    }
+                                }
+                            }
+                            TrackingType.DURATION -> {
+                                val currentDuration = log.durationMinutes ?: 0f
+                                val prevMaxDuration = previousLogs.mapNotNull { it.durationMinutes }.maxOrNull() ?: 0f
+                                if (currentDuration > 0f && prevMaxDuration > 0f && currentDuration > prevMaxDuration) {
+                                    isPr = true
+                                    prDesc = "Время: ${Formatters.minutes(currentDuration)} (ранее ${Formatters.minutes(prevMaxDuration)})"
+                                }
+                            }
+                            TrackingType.CARDIO_SPEED -> {
+                                val currentDistance = log.distanceKm ?: 0f
+                                val prevMaxDistance = previousLogs.mapNotNull { it.distanceKm }.maxOrNull() ?: 0f
+                                if (currentDistance > 0f && prevMaxDistance > 0f && currentDistance > prevMaxDistance) {
+                                    isPr = true
+                                    prDesc = "Дистанция: ${Formatters.number(currentDistance)} км (ранее ${Formatters.number(prevMaxDistance)} км)"
+                                }
+                            }
                         }
                     }
+                    workoutRepository.insert(log)
+                } else {
+                    workoutRepository.update(log)
                 }
-                workoutRepository.insert(log)
-            } else {
-                workoutRepository.update(log)
-            }
-            _saved.tryEmit(
-                SavedEvent(
-                    log = log,
-                    isEdit = original != null,
-                    isPersonalRecord = isPr,
-                    prDescription = prDesc
+                _saved.tryEmit(
+                    SavedEvent(
+                        log = log,
+                        isEdit = original != null,
+                        isPersonalRecord = isPr,
+                        prDescription = prDesc
+                    )
                 )
-            )
-            // Сбрасываем выбор, но оставляем поиск и фильтр — удобно записать следующий подход.
-            _state.update {
-                recalculate(applyFilters(it.copy(selected = null, query = "", editingLog = null)))
+                // Сбрасываем выбор, но оставляем поиск и фильтр — удобно записать следующий подход.
+                _state.update {
+                    recalculate(
+                        applyFilters(
+                            it.copy(
+                                selected = null,
+                                query = "",
+                                editingLog = null,
+                                isSaving = false,
+                                saveError = null
+                            )
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(isSaving = false) }
+                throw e
+            } catch (_: Exception) {
+                _state.update {
+                    it.copy(isSaving = false, saveError = "Не удалось сохранить запись. Попробуйте ещё раз.")
+                }
             }
         }
     }
@@ -545,7 +658,11 @@ class QuickLogViewModel(
             TrackingType.REPS ->
                 CalorieCalculator.repsKcal(bodyWeightKg, state.reps, exercise.baseMetOrKcalFactor)
             TrackingType.REPS_WEIGHT ->
-                CalorieCalculator.repsKcal(bodyWeightKg, state.reps, exercise.baseMetOrKcalFactor, state.weightKg)
+                if (state.weightKg <= 0f || !state.weightKg.isFinite()) {
+                    0
+                } else {
+                    CalorieCalculator.repsKcal(bodyWeightKg, state.reps, exercise.baseMetOrKcalFactor, state.weightKg)
+                }
             TrackingType.CARDIO_SPEED ->
                 CalorieCalculator.cardioKcal(
                     bodyWeightKg,

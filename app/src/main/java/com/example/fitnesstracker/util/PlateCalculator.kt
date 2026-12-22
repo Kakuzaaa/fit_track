@@ -25,6 +25,10 @@ data class PlateCalculationResult(
 
 object PlateCalculator {
 
+    /** Верхняя граница веса штанги: защищает от зависаний при вводе огромных чисел. */
+    const val MAX_TARGET_WEIGHT_KG = 500f
+    private const val MAX_PLATES_PER_TYPE = 40
+
     // Стандартные олимпийские веса дисков по международным стандартам IWF/IPF
     private val STANDARD_PLATES = listOf(
         Triple(25f, Color(0xFFE53935), 1.00f), // Красный (450 мм)
@@ -45,7 +49,18 @@ object PlateCalculator {
         barWeightKg: Float = 20f,
         availablePlates: List<Float>? = null
     ): PlateCalculationResult {
-        val neededPerSide = maxOf(0f, (targetWeightKg - barWeightKg) / 2f)
+        val safeTarget = when {
+            targetWeightKg.isNaN() || targetWeightKg <= 0f -> 0f
+            targetWeightKg > MAX_TARGET_WEIGHT_KG -> MAX_TARGET_WEIGHT_KG
+            else -> targetWeightKg
+        }
+        val safeBar = when {
+            barWeightKg.isNaN() -> 20f
+            barWeightKg <= 0f -> 0f
+            barWeightKg > MAX_TARGET_WEIGHT_KG -> MAX_TARGET_WEIGHT_KG
+            else -> barWeightKg
+        }
+        val neededPerSide = maxOf(0f, (safeTarget - safeBar) / 2f)
         var remaining = neededPerSide
         val resultPlates = mutableListOf<PlateItem>()
 
@@ -57,7 +72,8 @@ object PlateCalculator {
 
         for ((plateWeight, color, heightFraction) in platesToUse) {
             if (remaining <= 0.001f) break
-            val count = (remaining / plateWeight).toInt()
+            if (plateWeight <= 0f) continue
+            val count = (remaining / plateWeight).toInt().coerceIn(0, MAX_PLATES_PER_TYPE)
             if (count > 0) {
                 val labelColor = if (plateWeight == 15f || plateWeight == 5f) Color(0xFF212121) else Color.White
                 resultPlates.add(
@@ -76,12 +92,12 @@ object PlateCalculator {
         }
 
         val loadedPerSide = resultPlates.sumOf { (it.weightKg * it.count).toDouble() }.toFloat()
-        val totalAchieved = barWeightKg + (loadedPerSide * 2f)
-        val isExact = Math.abs(totalAchieved - targetWeightKg) < 0.01f
+        val totalAchieved = safeBar + (loadedPerSide * 2f)
+        val isExact = Math.abs(totalAchieved - safeTarget) < 0.01f
 
         return PlateCalculationResult(
-            targetWeightKg = targetWeightKg,
-            barWeightKg = barWeightKg,
+            targetWeightKg = safeTarget,
+            barWeightKg = safeBar,
             weightPerSideKg = neededPerSide,
             platesPerSide = resultPlates,
             totalAchievedWeightKg = totalAchieved,

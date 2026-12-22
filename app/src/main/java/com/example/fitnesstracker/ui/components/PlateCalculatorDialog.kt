@@ -79,14 +79,23 @@ fun PlateCalculatorDialog(
     onApplyWeight: (Float) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val initialTarget = maxOf(20f, initialWeightKg)
+    val initialTarget = initialWeightKg
+        .takeIf { it.isFinite() }
+        ?.coerceIn(20f, PlateCalculator.MAX_TARGET_WEIGHT_KG)
+        ?: 20f
     var targetWeight by remember { mutableFloatStateOf(initialTarget) }
     var targetWeightText by remember { mutableStateOf(Formatters.number(initialTarget)) }
     var barWeight by remember { mutableFloatStateOf(20f) }
+    var inputError by remember { mutableStateOf(false) }
 
     val updateTargetWeight = { newWeight: Float ->
-        targetWeight = newWeight
-        targetWeightText = Formatters.number(newWeight)
+        val safe = newWeight
+            .takeIf { it.isFinite() }
+            ?.coerceIn(barWeight, PlateCalculator.MAX_TARGET_WEIGHT_KG)
+            ?: barWeight
+        targetWeight = safe
+        targetWeightText = Formatters.number(safe)
+        inputError = false
     }
 
     val result = remember(targetWeight, barWeight) {
@@ -132,9 +141,25 @@ fun PlateCalculatorDialog(
                     onValueChange = { input ->
                         targetWeightText = input
                         val parsed = input.replace(',', '.').toFloatOrNull()
-                        if (parsed != null && parsed >= 0f) {
+                        if (parsed != null && parsed.isFinite() && parsed >= 0f &&
+                            parsed <= PlateCalculator.MAX_TARGET_WEIGHT_KG
+                        ) {
                             targetWeight = parsed
+                            inputError = false
+                        } else {
+                            inputError = true
                         }
+                    },
+                    isError = inputError,
+                    supportingText = if (inputError) {
+                        {
+                            Text(
+                                text = "Введите число от 0 до ${Formatters.number(PlateCalculator.MAX_TARGET_WEIGHT_KG)}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    } else {
+                        null
                     },
                     suffix = { Text("кг", fontWeight = FontWeight.SemiBold) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -154,6 +179,23 @@ fun PlateCalculatorDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(modifier = Modifier.height(4.dp))
+                if (result.isExact) {
+                    Text(
+                        text = "Итого на штанге: ${Formatters.number(result.totalAchievedWeightKg)} кг",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Text(
+                        text = "Получится ${Formatters.number(result.totalAchievedWeightKg)} кг — " +
+                            "ровно ${Formatters.number(targetWeight)} кг из стандартных блинов не собрать",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -240,6 +282,7 @@ fun PlateCalculatorDialog(
                     onApplyWeight(targetWeight)
                     onDismiss()
                 },
+                enabled = !inputError,
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Text(text = "Применить ${Formatters.number(targetWeight)} кг")
